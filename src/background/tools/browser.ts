@@ -1,0 +1,436 @@
+/** Browser tools: tabs, page reading (snapshot/text/screenshot/images) and trusted input via CDP. */
+import type { AgentTool } from '../../shared/types';
+import { loadSettings } from '../../shared/db';
+import * as cdp from '../cdp';
+import * as ws from '../workspace';
+import { normalizeImage } from '../images';
+import { dom, domainBlocked, fail, sleep, text, withImage } from './common';
+import { clip } from '../../shared/text';
+
+const lastShotScale = new Map<number, number>();
+
+async function tab(tabId?: number): Promise<chrome.tabs.Tab> {
+  if (tabId !== undefined) {
+    if (!(await ws.isAgentTab(tabId))) throw new Error(`标签页 ${tabId} 不在智能体工作区中，请用 tabs_list 查看`);
+    ws.setCurrent(tabId);
+    return chrome.tabs.get(tabId);
+  }
+  return ws.currentTab();
+}
+
+async function guardCurrentUrl(t: chrome.tabs.Tab) {
+  const s = await loadSettings();
+  const why = domainBlocked(t.url ?? '', s);
+  if (why) throw new Error(why);
+}
+
+/** after an input action: short pause, then report url/title changes */
+async function afterAction(t: chrome.tabs.Tab, msg: string) {
+  await sleep(700);
+  let now: chrome.tabs.Tab;
+  try { now = await chrome.tabs.get(t.id!); } catch { return text(msg + '\n（标签页已关闭）'); }
+  let extra = '';
+  if (now.url !== t.url) { extra += `\n页面已跳转到: ${now.url}`; await ws.waitForLoad(now.id!, 8000); }
+  const s = await loadSettings();
+  if (s.tools.autoScreenshot) {
+    try {
+      const shot = await cdp.screenshot(now.id!, { quality: s.tools.screenshotQuality, maxWidth: Math.min(960, s.tools.screenshotMaxWidth) });
+      lastShotScale.set(now.id!, shot.scale);
+      return withImage(msg + extra + `\n（自动截图 ${shot.width}x${shot.height}）`, shot.dataUrl, { untrusted: true });
+    } catch { /* ignore */ }
+  }
+  return text(msg + extra + '\n（如需确认结果，可 read_page 或 screenshot）');
+}
+
+async function pointForRef(tabId: number, ref: number) {
+  const loc = await dom<any>(tabId, 'locate', ref);
+  if (!loc?.ok) throw new Error(loc?.error ?? `找不到元素 [${ref}]`);
+  await sleep(120);
+  // re-measure after scrollIntoView
+  const loc2 = await dom<any>(tabId, 'locate', ref);
+  const r = (loc2?.ok ? loc2 : loc).rect;
+  return { x: r.x + r.w / 2, y: r.y + Math.min(r.h / 2, 20), editable: loc.editable as boolean, tag: loc.tag as string };
+}
+
+const refProp = { type: 'integer', description: '元素编号（来自 read_page / find 输出中的 [n]）' };
+const tabProp = { type: 'integer', description: '可选：标签页 id，默认当前标签页' };
+
+export const browserTools: AgentTool[] = [
+  {
+    name: 'tabs_list',
+    label: '列出标签页',
+    group: 'browser',
+    risk: 'read',
+    description: '列出你工作区里的所有标签页（id、标题、网址），并标出当前标签页。',
+    parameters: { type: 'object', properties: {}, required: [] },
+    async execute() {
+      const tabs = await ws.agentTabs();
+      const cur = await ws.currentTab().catch(() => undefined);
+      if (!tabs.length) return text('当前没有打开的标签页。用 tab_open 打开一个。');
+      return text(tabs.map((t) => `${t.id === cur?.id ? '→' : ' '} [tab ${t.id}] ${clip(t.title ?? '', 60)} — ${t.url}`).join('\n'));
+    },
+  },
+  {
+    name: 'tab_open',
+    label: '打开网页',
+    group: 'browser',
+    risk: 'read',
+    description: '在新标签页打开网址，并切换到该标签页。',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+    summarize: (p) => `打开 ${p.url}`,
+    async execute(_id, p: { url: string }) {
+      let url = p.url.trim();
+      if (!/^[a-z]+:/i.test(url)) url = 'https://' + url;
+      const why = domainBlocked(url, await loadSettings());
+      if (why) return fail(why);
+      const t = await ws.openTab(url);
+      return text(`已打开 [tab ${t.id}] ${t.title ?? ''} — ${t.url}`);
+    },
+  },
+  {
+    name: 'tab_switch',
+    label: '切换标签页',
+    group: 'browser',
+    risk: 'read',
+    description: '切换当前操作的标签页。',
+    parameters: { type: 'object', properties: { tab_id: { type: 'integer' } }, required: ['tab_id'] },
+    async execute(_id, p: { tab_id: number }) {
+      await ws.switchTab(p.tab_id);
+      const t = await chrome.tabs.get(p.tab_id);
+      return text(`当前标签页: [tab ${t.id}] ${t.title} — ${t.url}`);
+    },
+  },
+  {
+    name: 'tab_close',
+    label: '关闭标签页',
+    group: 'browser',
+    risk: 'read',
+    description: '关闭工作区里的一个标签页。',
+    parameters: { type: 'object', properties: { tab_id: { type: 'integer' } }, required: ['tab_id'] },
+    async execute(_id, p: { tab_id: number }) {
+      if (!(await ws.isAgentTab(p.tab_id))) return fail('该标签页不在工作区中');
+      await ws.closeTab(p.tab_id);
+      return text(`已关闭 tab ${p.tab_id}`);
+    },
+  },
+  {
+    name: 'navigate',
+    label: '导航',
+    group: 'browser',
+    risk: 'read',
+    description: '让当前标签页打开网址，或执行 back / forward / reload。',
+    parameters: { type: 'object', properties: { url: { type: 'string', description: '网址，或 back / forward / reload' }, tab_id: tabProp }, required: ['url'] },
+    summarize: (p) => `导航到 ${p.url}`,
+    async execute(_id, p: { url: string; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      const u = p.url.trim();
+      if (u === 'back') await chrome.tabs.goBack(t.id!).catch(() => {});
+      else if (u === 'forward') await chrome.tabs.goForward(t.id!).catch(() => {});
+      else if (u === 'reload') await chrome.tabs.reload(t.id!);
+      else {
+        const url = /^[a-z]+:/i.test(u) ? u : 'https://' + u;
+        const why = domainBlocked(url, await loadSettings());
+        if (why) return fail(why);
+        await chrome.tabs.update(t.id!, { url });
+      }
+      await sleep(300);
+      await ws.waitForLoad(t.id!);
+      const now = await chrome.tabs.get(t.id!);
+      return text(`[tab ${now.id}] ${now.title} — ${now.url}`);
+    },
+  },
+  {
+    name: 'read_page',
+    label: '读取页面',
+    group: 'browser',
+    risk: 'read',
+    description:
+      '读取当前页面结构：可交互元素以 [编号] 标出（用于 click / type），并包含可见文字。默认只读视口附近内容，长页面请配合 scroll。mode=interactive 只列可交互元素，更省 token。',
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['full', 'interactive'] },
+        whole_page: { type: 'boolean', description: 'true = 不限于视口（可能很长）' },
+        root_ref: { type: 'integer', description: '只读取某个元素内部' },
+        tab_id: tabProp,
+      },
+      required: [],
+    },
+    async execute(_id, p: { mode?: 'full' | 'interactive'; whole_page?: boolean; root_ref?: number; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const snap = await dom<any>(t.id!, 'snapshot', { mode: p.mode ?? 'full', viewportOnly: !p.whole_page, rootRef: p.root_ref, maxChars: 14000 });
+      if (!snap) return fail('无法读取该页面（可能是受限页面）');
+      const sc = snap.scroll;
+      const pos = sc.maxY > 0 ? `滚动位置 ${sc.y}/${sc.maxY}px（${Math.round((sc.y / Math.max(1, sc.maxY)) * 100)}%）` : '页面无需滚动';
+      return text(`[tab ${t.id}] ${snap.title}\n${snap.url}\n${pos}\n---\n${snap.text || '（视口内没有可读内容）'}`, { untrusted: true });
+    },
+  },
+  {
+    name: 'get_text',
+    label: '提取正文',
+    group: 'browser',
+    risk: 'read',
+    description: '提取当前页面的正文纯文本（适合阅读文章）。',
+    parameters: { type: 'object', properties: { max_chars: { type: 'integer' }, tab_id: tabProp }, required: [] },
+    async execute(_id, p: { max_chars?: number; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const r = await dom<any>(t.id!, 'pageText', Math.min(p.max_chars ?? 15000, 40000));
+      return text(`${r.title}\n${r.url}\n---\n${r.text}`, { untrusted: true });
+    },
+  },
+  {
+    name: 'find',
+    label: '查找元素',
+    group: 'browser',
+    risk: 'read',
+    description: '按文字 / aria-label / placeholder 在整个页面查找元素，返回带编号的匹配项。',
+    parameters: { type: 'object', properties: { query: { type: 'string' }, tab_id: tabProp }, required: ['query'] },
+    async execute(_id, p: { query: string; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const r = await dom<any[]>(t.id!, 'find', p.query, 20);
+      if (!r?.length) return text(`没有找到包含 "${p.query}" 的元素`);
+      return text(r.map((x) => x.line).join('\n'), { untrusted: true });
+    },
+  },
+  {
+    name: 'screenshot',
+    label: '截图',
+    group: 'browser',
+    risk: 'read',
+    description: '截取当前标签页的可视区域，你会直接看到图片。看图片、视频画面、版式时使用。也可以用 click 的 x/y 坐标点击截图上的位置（坐标以截图像素为准）。',
+    parameters: { type: 'object', properties: { ref: { type: 'integer', description: '可选：只截某个元素' }, tab_id: tabProp }, required: [] },
+    async execute(_id, p: { ref?: number; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const s = await loadSettings();
+      let clipRect: { x: number; y: number; w: number; h: number } | undefined;
+      if (p.ref) {
+        const loc = await dom<any>(t.id!, 'locate', p.ref);
+        if (!loc?.ok) return fail(loc?.error ?? '找不到元素');
+        await sleep(150);
+        clipRect = loc.rect;
+      }
+      const shot = await cdp.screenshot(t.id!, { quality: s.tools.screenshotQuality, maxWidth: s.tools.screenshotMaxWidth, clip: clipRect });
+      if (!clipRect) lastShotScale.set(t.id!, shot.scale);
+      return withImage(`[tab ${t.id}] ${t.title}\n截图 ${shot.width}x${shot.height}${clipRect ? '（元素区域）' : ''}`, shot.dataUrl, { untrusted: true });
+    },
+  },
+  {
+    name: 'view_image',
+    label: '查看图片',
+    group: 'browser',
+    risk: 'read',
+    description: '以原图清晰度查看页面上的某张图片（给出 ref）或某个图片网址。',
+    parameters: { type: 'object', properties: { ref: refProp, url: { type: 'string' }, tab_id: tabProp }, required: [] },
+    async execute(_id, p: { ref?: number; url?: string; tab_id?: number }) {
+      let src = p.url;
+      let alt = '';
+      if (p.ref) {
+        const t = await tab(p.tab_id);
+        const info = await dom<any>(t.id!, 'imageInfo', p.ref);
+        if (!info?.ok) return fail(info?.error ?? '找不到图片');
+        src = info.src;
+        alt = info.alt;
+        if (!src || src.startsWith('blob:')) {
+          // fall back to element screenshot
+          const s = await loadSettings();
+          await sleep(150);
+          const shot = await cdp.screenshot(t.id!, { quality: 80, maxWidth: s.tools.screenshotMaxWidth, clip: info.rect });
+          return withImage(`图片（元素截图）${alt ? ' alt=' + alt : ''}`, shot.dataUrl, { untrusted: true });
+        }
+      }
+      if (!src) return fail('需要 ref 或 url');
+      const res = await fetch(src, { credentials: 'include' });
+      if (!res.ok) return fail(`下载图片失败 ${res.status}`);
+      const img = await normalizeImage(await res.blob(), 1600, 0.8);
+      return withImage(`图片 ${img.width}x${img.height}${alt ? ' alt=' + clip(alt, 100) : ''}\n${clip(src, 200)}`, img.dataUrl, { untrusted: true });
+    },
+  },
+  {
+    name: 'click',
+    label: '点击',
+    group: 'browser',
+    risk: 'act',
+    description: '点击一个元素（ref）或截图上的坐标（x,y）。可双击或右键。',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: refProp,
+        x: { type: 'number' },
+        y: { type: 'number' },
+        double: { type: 'boolean' },
+        right: { type: 'boolean' },
+        tab_id: tabProp,
+      },
+      required: [],
+    },
+    summarize: (p) => (p.ref ? `点击元素 [${p.ref}]` : `点击坐标 (${p.x}, ${p.y})`),
+    async execute(_id, p: { ref?: number; x?: number; y?: number; double?: boolean; right?: boolean; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      let x: number, y: number, desc: string;
+      if (p.ref) {
+        const pt = await pointForRef(t.id!, p.ref);
+        x = pt.x; y = pt.y; desc = `[${p.ref}]`;
+      } else if (typeof p.x === 'number' && typeof p.y === 'number') {
+        const k = lastShotScale.get(t.id!) ?? 1;
+        x = p.x / k; y = p.y / k; desc = `(${p.x}, ${p.y})`;
+      } else return fail('需要 ref 或 x/y');
+      const target = await dom<string>(t.id!, 'elementAt', x, y).catch(() => '');
+      await cdp.click(t.id!, x, y, { clickCount: p.double ? 2 : 1, button: p.right ? 'right' : 'left' });
+      return afterAction(t, `已点击 ${desc}${target ? ' → ' + clip(target, 120) : ''}`);
+    },
+  },
+  {
+    name: 'type',
+    label: '输入文字',
+    group: 'browser',
+    risk: 'act',
+    description:
+      '在输入框中输入文字（先点击聚焦 ref）。submit=true 时输入后按回车（聊天软件里即发送）。文本中的换行默认以 Shift+Enter 输入。clear=true 先清空原内容。',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: refProp,
+        text: { type: 'string' },
+        clear: { type: 'boolean' },
+        submit: { type: 'boolean' },
+        tab_id: tabProp,
+      },
+      required: ['text'],
+    },
+    summarize: (p) => `${p.submit ? '输入并发送' : '输入'}「${clip(String(p.text ?? ''), 80)}」${p.ref ? ` 到 [${p.ref}]` : ''}`,
+    async execute(_id, p: { ref?: number; text: string; clear?: boolean; submit?: boolean; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      if (p.ref) {
+        const pt = await pointForRef(t.id!, p.ref);
+        await cdp.click(t.id!, pt.x, pt.y);
+        await sleep(150);
+        await dom(t.id!, 'focus', p.ref);
+        if (p.clear) await dom(t.id!, 'clearValue', p.ref);
+      }
+      await cdp.typeText(t.id!, p.text);
+      if (p.submit) { await sleep(250); await cdp.pressKey(t.id!, 'Enter'); }
+      return afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}`);
+    },
+  },
+  {
+    name: 'press_key',
+    label: '按键',
+    group: 'browser',
+    risk: 'act',
+    description: '按下按键或组合键，如 Enter、Escape、ArrowDown、Ctrl+A、Shift+Enter、PageDown、j/k（站点快捷键）。可用 repeat 重复。',
+    parameters: { type: 'object', properties: { keys: { type: 'string' }, repeat: { type: 'integer' }, tab_id: tabProp }, required: ['keys'] },
+    summarize: (p) => `按键 ${p.keys}${p.repeat > 1 ? ' ×' + p.repeat : ''}`,
+    async execute(_id, p: { keys: string; repeat?: number; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const n = Math.min(Math.max(1, p.repeat ?? 1), 30);
+      for (let i = 0; i < n; i++) { await cdp.pressKey(t.id!, p.keys); await sleep(80); }
+      return afterAction(t, `已按 ${p.keys}${n > 1 ? ` ×${n}` : ''}`);
+    },
+  },
+  {
+    name: 'scroll',
+    label: '滚动',
+    group: 'browser',
+    risk: 'read',
+    description: '滚动页面或某个可滚动区域（ref）。amount 为屏数，默认 1。刷信息流时常用。',
+    parameters: {
+      type: 'object',
+      properties: { direction: { type: 'string', enum: ['down', 'up'] }, amount: { type: 'number' }, ref: refProp, tab_id: tabProp },
+      required: ['direction'],
+    },
+    async execute(_id, p: { direction: 'down' | 'up'; amount?: number; ref?: number; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const info = await dom<any>(t.id!, 'scrollInfo');
+      const dy = (p.direction === 'up' ? -1 : 1) * Math.round((info?.vh ?? 800) * 0.85 * Math.min(Math.max(p.amount ?? 1, 0.2), 10));
+      // real wheel events (infinite feeds listen to them); fall back to JS scroll on the element
+      let x = 640, y = 400;
+      if (p.ref) {
+        const loc = await dom<any>(t.id!, 'locate', p.ref);
+        if (loc?.ok) { x = loc.rect.x + loc.rect.w / 2; y = loc.rect.y + loc.rect.h / 2; }
+      } else if (info?.vh) { y = info.vh / 2; }
+      await cdp.wheel(t.id!, x, y, dy);
+      await sleep(600);
+      const after = await dom<any>(t.id!, 'scrollInfo');
+      if (after && info && after.y === info.y && !p.ref) await dom(t.id!, 'scrollElement', null, dy);
+      const fin = await dom<any>(t.id!, 'scrollInfo');
+      return text(`已向${p.direction === 'up' ? '上' : '下'}滚动。位置 ${fin?.y ?? '?'}/${fin?.maxY ?? '?'}px`);
+    },
+  },
+  {
+    name: 'hover',
+    label: '悬停',
+    group: 'browser',
+    risk: 'read',
+    description: '把鼠标移到元素上（显示悬浮菜单 / 提示）。',
+    parameters: { type: 'object', properties: { ref: refProp, tab_id: tabProp }, required: ['ref'] },
+    async execute(_id, p: { ref: number; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      const pt = await pointForRef(t.id!, p.ref);
+      await cdp.mouseMove(t.id!, pt.x, pt.y);
+      await sleep(500);
+      return text(`鼠标已移到 [${p.ref}]`);
+    },
+  },
+  {
+    name: 'select_option',
+    label: '选择下拉项',
+    group: 'browser',
+    risk: 'act',
+    description: '在 <select> 下拉框中选择一项（按 value 或显示文字）。',
+    parameters: { type: 'object', properties: { ref: refProp, value: { type: 'string' }, tab_id: tabProp }, required: ['ref', 'value'] },
+    summarize: (p) => `在 [${p.ref}] 选择「${p.value}」`,
+    async execute(_id, p: { ref: number; value: string; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const r = await dom<any>(t.id!, 'selectOption', p.ref, p.value);
+      return r?.ok ? text(`已选择「${r.selected}」`) : fail(r?.error ?? '选择失败');
+    },
+  },
+  {
+    name: 'wait',
+    label: '等待',
+    group: 'browser',
+    risk: 'read',
+    description: '等待若干秒（看视频、等加载、模拟停留阅读）。可选 until_text：等到页面出现某段文字为止。最长 120 秒。',
+    parameters: { type: 'object', properties: { seconds: { type: 'number' }, until_text: { type: 'string' }, tab_id: tabProp }, required: ['seconds'] },
+    async execute(_id, p: { seconds: number; until_text?: string; tab_id?: number }, ctx) {
+      const total = Math.min(Math.max(p.seconds, 0.5), 120) * 1000;
+      const start = Date.now();
+      const t = p.until_text ? await tab(p.tab_id) : undefined;
+      while (Date.now() - start < total) {
+        if (ctx.signal.aborted) break;
+        await sleep(Math.min(1000, total - (Date.now() - start)));
+        if (t && p.until_text) {
+          const found = await dom<any[]>(t.id!, 'find', p.until_text, 1).catch(() => []);
+          if (found?.length) return text(`已出现「${p.until_text}」（${Math.round((Date.now() - start) / 1000)}秒）`);
+        }
+      }
+      return text(`已等待 ${Math.round((Date.now() - start) / 1000)} 秒${p.until_text ? `，未出现「${p.until_text}」` : ''}`);
+    },
+  },
+  {
+    name: 'run_js',
+    label: '执行脚本',
+    group: 'browser',
+    risk: 'sensitive',
+    description: '在当前页面执行 JavaScript 表达式并返回结果（JSON）。仅在其他工具无法完成时使用。',
+    parameters: { type: 'object', properties: { code: { type: 'string' }, tab_id: tabProp }, required: ['code'] },
+    summarize: (p) => `执行脚本：${clip(String(p.code ?? ''), 120)}`,
+    async execute(_id, p: { code: string; tab_id?: number }) {
+      const s = await loadSettings();
+      if (!s.tools.allowJavascript) return fail('用户未开启脚本执行权限');
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const v = await cdp.evaluate(t.id!, p.code);
+      return text(clip(JSON.stringify(v, null, 1) ?? 'undefined', 8000), { untrusted: true });
+    },
+  },
+];

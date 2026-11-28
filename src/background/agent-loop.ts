@@ -1,0 +1,212 @@
+/**
+ * Agent loop — a compact port of the pi-agent-core design (MIT, earendil-works/pi):
+ *  - transcript of LLM messages; assistant messages are appended verbatim (incl. reasoning_content,
+ *    which DeepSeek requires to be passed back when tools are used)
+ *  - tool errors never break the loop: unknown tool / bad args / blocked / thrown → tool result with error
+ *  - beforeToolCall (block / approve) and afterToolCall (rewrite result) hooks
+ *  - steering queue: messages injected after the current tool batch (e.g. user chats mid-activation)
+ *  - tool results may `terminate` the run
+ *  - abort via AbortSignal
+ *
+ * Robustness additions: JSON-argument repair, truncated (length) tool calls are failed instead of run,
+ * repeated-action detection, step/deadline wrap-up nudges, empty-response nudge, image pruning,
+ * in-run compaction.
+ */
+import type { AgentTool, ContentPart, LlmMessage, ToolCall, ToolResultContent } from '../shared/types';
+import type { ChatResult } from './llm';
+
+export interface LoopEventMap {
+  assistant: { content: string; reasoning: string; toolCalls: ToolCall[]; result: ChatResult };
+  tool_start: { call: ToolCall; tool?: AgentTool; args: any };
+  tool_end: { call: ToolCall; tool?: AgentTool; args: any; result: ToolResultContent; durationMs: number };
+  notice: { text: string };
+}
+export type LoopEvent = { [K in keyof LoopEventMap]: { type: K } & LoopEventMap[K] }[keyof LoopEventMap];
+
+export interface LoopConfig {
+  llm: (messages: LlmMessage[], signal: AbortSignal) => Promise<ChatResult>;
+  tools: AgentTool[];
+  maxSteps: number;
+  /** epoch ms; a function so time spent waiting for the user can be excluded */
+  deadline: () => number;
+  keepImages: number;
+  beforeToolCall?: (call: ToolCall, tool: AgentTool, args: any, messages: LlmMessage[]) => Promise<{ block?: string } | void>;
+  afterToolCall?: (call: ToolCall, tool: AgentTool, args: any, result: ToolResultContent) => Promise<ToolResultContent>;
+  drainSteering?: () => LlmMessage[];
+  /** returns a replacement transcript when compaction is needed */
+  compact?: (messages: LlmMessage[], signal: AbortSignal) => Promise<LlmMessage[] | null>;
+  onEvent?: (e: LoopEvent) => void | Promise<void>;
+  toolContext: (call: ToolCall) => { activationId: string; update: (t: string) => void };
+}
+
+export type LoopEnd = { reason: 'done' | 'terminated' | 'max_steps' | 'deadline' | 'aborted' | 'error'; error?: string; summary?: string; steps: number };
+
+/** tolerant JSON parse for tool arguments */
+export function parseArgs(raw: string): { ok: true; value: any } | { ok: false; error: string } {
+  const s = (raw ?? '').trim();
+  if (!s) return { ok: true, value: {} };
+  try { return { ok: true, value: JSON.parse(s) }; } catch { /* repair below */ }
+  let t = s.replace(/^```(?:json)?\s*|```$/g, '');
+  // trailing commas, single quotes are rare; try closing unbalanced braces/brackets
+  t = t.replace(/,\s*([}\]])/g, '$1');
+  const opens = (t.match(/{/g) ?? []).length - (t.match(/}/g) ?? []).length;
+  const opensB = (t.match(/\[/g) ?? []).length - (t.match(/]/g) ?? []).length;
+  if ((t.match(/"/g) ?? []).length % 2 === 1) t += '"';
+  t += ']'.repeat(Math.max(0, opensB)) + '}'.repeat(Math.max(0, opens));
+  try { return { ok: true, value: JSON.parse(t) }; } catch (e) { return { ok: false, error: `参数不是合法 JSON: ${(e as Error).message}` }; }
+}
+
+/** minimal JSON-schema check: required fields + primitive types; coerces "42" → 42 */
+export function validateArgs(tool: AgentTool, args: any): string | null {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return '参数必须是对象';
+  const schema = tool.parameters as any;
+  for (const r of schema.required ?? []) if (args[r] === undefined || args[r] === null || args[r] === '') return `缺少必填参数 ${r}`;
+  for (const [k, def] of Object.entries<any>(schema.properties ?? {})) {
+    const v = args[k];
+    if (v === undefined || v === null) { delete args[k]; continue; }
+    if ((def.type === 'integer' || def.type === 'number') && typeof v === 'string' && v.trim() !== '' && !isNaN(Number(v))) args[k] = def.type === 'integer' ? Math.round(Number(v)) : Number(v);
+    if (def.type === 'boolean' && typeof v === 'string') args[k] = v === 'true';
+    if (def.type === 'array' && typeof v === 'string') args[k] = [v];
+    if (def.type === 'string' && typeof v === 'number') args[k] = String(v);
+    if (def.enum && !def.enum.includes(args[k])) return `参数 ${k} 只能是 ${def.enum.join(' / ')}`;
+  }
+  return null;
+}
+
+function countImages(messages: LlmMessage[]): number {
+  let n = 0;
+  for (const m of messages) if (Array.isArray((m as any).content)) for (const p of (m as any).content as ContentPart[]) if (p.type === 'image_url') n++;
+  return n;
+}
+
+/** replace all but the newest `keep` images with a placeholder (batched, to limit prefix-cache breaks) */
+export function pruneImages(messages: LlmMessage[], keep: number) {
+  const total = countImages(messages);
+  if (total <= keep + 3) return;
+  let toRemove = total - keep;
+  for (const m of messages) {
+    if (toRemove <= 0) break;
+    const c = (m as any).content;
+    if (!Array.isArray(c)) continue;
+    (m as any).content = (c as ContentPart[]).map((p) => {
+      if (p.type === 'image_url' && toRemove > 0) { toRemove--; return { type: 'text', text: '[较早的截图/图片已移除以节省上下文]' }; }
+      return p;
+    });
+  }
+}
+
+export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: AbortSignal): Promise<LoopEnd> {
+  const byName = new Map(cfg.tools.map((t) => [t.name, t]));
+  let steps = 0;
+  let emptyNudges = 0;
+  let wrapNudged = false;
+  const recentCalls: string[] = [];
+  const emit = async (e: LoopEvent) => { try { await cfg.onEvent?.(e); } catch { /* ui errors never break the loop */ } };
+
+  while (true) {
+    if (signal.aborted) return { reason: 'aborted', steps };
+    if (steps >= cfg.maxSteps) return { reason: 'max_steps', steps };
+    if (Date.now() > cfg.deadline()) return { reason: 'deadline', steps };
+
+    // nudge to wrap up near the limits
+    const minsLeft = (cfg.deadline() - Date.now()) / 60000;
+    if (!wrapNudged && (steps >= cfg.maxSteps - 3 || minsLeft < 1.5)) {
+      wrapNudged = true;
+      messages.push({ role: 'user', content: '[系统提示] 本次活动的步数/时间快用完了。请尽快收尾：保存需要记住的事，然后调用 end_activation（或 finish_block）。' });
+      await emit({ type: 'notice', text: '已提醒智能体收尾' });
+    }
+
+    if (cfg.compact) {
+      const next = await cfg.compact(messages, signal);
+      if (next) { messages.splice(0, messages.length, ...next); await emit({ type: 'notice', text: '上下文已压缩' }); }
+    }
+    pruneImages(messages, cfg.keepImages);
+
+    let res: ChatResult;
+    try {
+      res = await cfg.llm(messages, signal);
+    } catch (e) {
+      if (signal.aborted) return { reason: 'aborted', steps };
+      return { reason: 'error', error: String((e as Error).message ?? e), steps };
+    }
+    steps++;
+
+    const assistant: LlmMessage = { role: 'assistant', content: res.content || null, reasoning_content: res.reasoning || '' };
+    if (res.toolCalls.length) (assistant as any).tool_calls = res.toolCalls;
+    messages.push(assistant);
+    await emit({ type: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: res.toolCalls, result: res });
+
+    if (!res.toolCalls.length) {
+      const steer = cfg.drainSteering?.() ?? [];
+      if (steer.length) { messages.push(...steer); continue; }
+      if (!res.content.trim() && emptyNudges < 1) {
+        emptyNudges++;
+        messages.push({ role: 'user', content: '[系统提示] 你没有输出任何内容。如果想继续，就调用工具；如果这次没什么要做的，就调用 end_activation。' });
+        continue;
+      }
+      if (res.finishReason === 'length') {
+        messages.push({ role: 'user', content: '[系统提示] 你的输出被截断了，请简短一些继续。' });
+        continue;
+      }
+      return { reason: 'done', steps };
+    }
+
+    let terminate = false;
+    let summary: string | undefined;
+    for (const call of res.toolCalls) {
+      const tool = byName.get(call.function.name);
+      const started = Date.now();
+      let result: ToolResultContent;
+      let args: any = {};
+      if (res.finishReason === 'length') {
+        result = { content: [{ type: 'text', text: '输出被截断，工具调用参数不完整，未执行。请重试（参数更短一些）。' }], isError: true };
+      } else if (!tool) {
+        result = { content: [{ type: 'text', text: `没有名为 ${call.function.name} 的工具。可用工具: ${[...byName.keys()].join(', ')}` }], isError: true };
+      } else {
+        const parsed = parseArgs(call.function.arguments);
+        if (!parsed.ok) result = { content: [{ type: 'text', text: parsed.error }], isError: true };
+        else {
+          args = parsed.value;
+          const bad = validateArgs(tool, args);
+          if (bad) result = { content: [{ type: 'text', text: `参数错误: ${bad}` }], isError: true };
+          else {
+            // repeated identical action detection
+            const sig = `${tool.name}:${JSON.stringify(args)}`;
+            recentCalls.push(sig);
+            if (recentCalls.length > 6) recentCalls.shift();
+            const repeats = recentCalls.filter((x) => x === sig).length;
+            await emit({ type: 'tool_start', call, tool, args });
+            const gate = await cfg.beforeToolCall?.(call, tool, args, messages).catch((e) => ({ block: `审查出错: ${(e as Error).message}` }));
+            if (gate && gate.block) {
+              result = { content: [{ type: 'text', text: `动作未执行：${gate.block}` }], isError: true };
+            } else {
+              try {
+                const ctx = cfg.toolContext(call);
+                result = await tool.execute(call.id, args, { signal, activationId: ctx.activationId, update: ctx.update });
+              } catch (e) {
+                if (signal.aborted) return { reason: 'aborted', steps };
+                result = { content: [{ type: 'text', text: `执行失败: ${(e as Error).message ?? e}` }], isError: true };
+              }
+              if (repeats >= 3 && tool.risk !== 'read') {
+                result.content.push({ type: 'text', text: '[系统提示] 你已经连续多次执行完全相同的操作，似乎没有效果。换一种方法（例如先 screenshot 看清楚），或者放弃这件事。' });
+              }
+            }
+            if (cfg.afterToolCall) {
+              try { result = await cfg.afterToolCall(call, tool, args, result); } catch (e) {
+                if (signal.aborted) return { reason: 'aborted', steps };
+                result = { content: [{ type: 'text', text: `安全审查失败，内容已丢弃: ${(e as Error).message}` }], isError: true };
+              }
+            }
+          }
+        }
+      }
+      if (result.terminate) { terminate = true; summary = (result.details as any)?.summary ?? summary; }
+      messages.push({ role: 'tool', tool_call_id: call.id, content: result.content.length === 1 && result.content[0].type === 'text' ? result.content[0].text : result.content });
+      await emit({ type: 'tool_end', call, tool, args, result, durationMs: Date.now() - started });
+      if (signal.aborted) return { reason: 'aborted', steps };
+    }
+    if (terminate) return { reason: 'terminated', steps, summary };
+    const steer = cfg.drainSteering?.() ?? [];
+    if (steer.length) messages.push(...steer);
+  }
+}

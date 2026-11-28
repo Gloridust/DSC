@@ -1,0 +1,23 @@
+{
+  "name": "dsc-browser-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSC — 养在浏览器里的 DeepSeek 智能体（Chrome MV3 扩展）",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "zip": "node scripts/build.mjs && cd dist && zip -qr ../dsc.zip ."
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/chrome": "^0.3.9",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "preact": "^11.2.0"
+  }
+}
