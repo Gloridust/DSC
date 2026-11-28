@@ -1,5 +1,6 @@
 import type { ContentPart, ToolResultContent } from '../../shared/types';
 import type { Settings } from '../../shared/settings';
+import { pendingDialog, type PageDialog } from '../cdp';
 
 export const text = (t: string, extra: Partial<ToolResultContent> = {}): ToolResultContent => ({ content: [{ type: 'text', text: t }], ...extra });
 export const fail = (t: string, extra: Partial<ToolResultContent> = {}): ToolResultContent => ({ content: [{ type: 'text', text: t }], isError: true, ...extra });
@@ -10,14 +11,31 @@ export const withImage = (t: string, dataUrl: string, extra: Partial<ToolResultC
 
 /** call a helper on the injected DOM agent in the given tab */
 export async function dom<T = any>(tabId: number, method: string, ...args: unknown[]): Promise<T> {
-  const probe = await chrome.scripting.executeScript({ target: { tabId }, func: () => !!(globalThis as any).__dsc });
-  if (!probe[0]?.result) await chrome.scripting.executeScript({ target: { tabId }, files: ['content/dom-agent.js'] });
-  const [res] = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: (m: string, a: unknown[]) => (globalThis as any).__dsc[m](...a),
-    args: [method, args],
+  // a native dialog freezes the page: injected scripts would hang until it is closed
+  const d = pendingDialog(tabId);
+  if (d) throw new Error(dialogMessage(d));
+  const run = async () => {
+    const probe = await chrome.scripting.executeScript({ target: { tabId }, func: () => !!(globalThis as any).__dsc });
+    if (!probe[0]?.result) await chrome.scripting.executeScript({ target: { tabId }, files: ['content/dom-agent.js'] });
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (m: string, a: unknown[]) => (globalThis as any).__dsc[m](...a),
+      args: [method, args],
+    });
+    return res?.result as T;
+  };
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => {
+      const dd = pendingDialog(tabId);
+      reject(new Error(dd ? dialogMessage(dd) : '页面没有响应（可能卡住了或弹出了对话框）。可以 screenshot 看看，或 navigate reload'));
+    }, 15000);
+    run().then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
   });
-  return res?.result as T;
+}
+
+export function dialogMessage(d: PageDialog): string {
+  const kind = { alert: '提示框', confirm: '确认框', prompt: '输入框', beforeunload: '“离开网站？”确认框' }[d.type];
+  return `页面上弹出了浏览器原生的${kind}${d.message ? `：「${d.message}」` : ''}。它不在网页里，无法点击或读取；请用 handle_dialog 处理（accept=true 表示确定/离开，false 表示取消/留下）。`;
 }
 
 export function hostOf(url: string): string {

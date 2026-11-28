@@ -124,6 +124,12 @@ export function ToolsSection({ s, up }: SectionProps) {
           <InlineField label="上下文中保留的图片数" hint="更早的截图会被移除以节省 token">
             <NumberInput value={s.tools.keepImages} min={1} max={20} onChange={(v) => up((x) => { x.tools.keepImages = v; })} />
           </InlineField>
+          <InlineField label="自动处理“离开网站？”弹窗" hint="智能体离开页面时浏览器弹出的确认框，自动选择离开（未发送的草稿会丢失）">
+            <Switch checked={s.tools.autoLeaveDialogs} onChange={(v) => up((x) => { x.tools.autoLeaveDialogs = v; })} />
+          </InlineField>
+          <InlineField label="自动关闭网页提示框（alert）" hint="内容会告诉智能体；确认框（confirm）和输入框（prompt）始终交给智能体判断">
+            <Switch checked={s.tools.autoAlertDialogs} onChange={(v) => up((x) => { x.tools.autoAlertDialogs = v; })} />
+          </InlineField>
           <InlineField label="允许发送桌面通知">
             <Switch checked={s.tools.allowNotifications} onChange={(v) => up((x) => { x.tools.allowNotifications = v; })} />
           </InlineField>

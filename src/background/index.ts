@@ -9,6 +9,7 @@ import { dailyReflection } from './jobs';
 import { expireStale, resolveApproval } from './approvals';
 import { chat } from './llm';
 import { ALL_TOOLS } from './tools';
+import { dialogState } from './cdp';
 import { blobToDataUrl } from './images';
 
 // --------------- lifecycle ---------------
@@ -207,4 +208,4 @@ async function testApi(): Promise<{ ok: boolean; steps: ApiTestStep[] }> {
 void boot();
 
 // debugging / e2e hook (service-worker scope only; unreachable from web pages)
-(globalThis as any).__dscDebug = { ALL_TOOLS };
+(globalThis as any).__dscDebug = { ALL_TOOLS, dialogs: dialogState };

@@ -8,10 +8,70 @@
 
 const attached = new Set<number>();
 
-chrome.debugger.onDetach.addListener((src) => {
-  if (src.tabId !== undefined) attached.delete(src.tabId);
+// ---------------- native JS dialogs (alert / confirm / prompt / beforeunload "Leave site?") ----------------
+// They live outside the DOM, block the page (scripts injected into it hang) and can't be clicked.
+// We see them through CDP and either handle them automatically or surface them to the agent.
+
+export interface PageDialog { type: 'alert' | 'confirm' | 'prompt' | 'beforeunload'; message: string; url: string; defaultPrompt?: string; ts: number }
+
+const openDialogs = new Map<number, PageDialog>();
+const dialogWaiters = new Map<number, Array<() => void>>();
+
+/** resolves when a native dialog opens on the tab */
+function dialogOpened(tabId: number): { promise: Promise<'dialog'>; cancel: () => void } {
+  let fn: () => void = () => {};
+  const promise = new Promise<'dialog'>((resolve) => {
+    fn = () => resolve('dialog');
+    dialogWaiters.set(tabId, [...(dialogWaiters.get(tabId) ?? []), fn]);
+  });
+  return { promise, cancel: () => dialogWaiters.set(tabId, (dialogWaiters.get(tabId) ?? []).filter((x) => x !== fn)) };
+}
+const dialogNotes = new Map<number, string[]>();
+let autoHandle = { leave: true, alert: true };
+
+export function setDialogPolicy(p: { leave: boolean; alert: boolean }) { autoHandle = p; }
+
+chrome.debugger.onEvent.addListener((src, method, params: any) => {
+  const tabId = src.tabId;
+  if (tabId === undefined) return;
+  if (method === 'Page.javascriptDialogOpening') {
+    const d: PageDialog = { type: params.type, message: String(params.message ?? '').slice(0, 500), url: params.url ?? '', defaultPrompt: params.defaultPrompt, ts: Date.now() };
+    openDialogs.set(tabId, d);
+    for (const w of dialogWaiters.get(tabId) ?? []) w();
+    dialogWaiters.delete(tabId);
+    const auto = (d.type === 'beforeunload' && autoHandle.leave) || (d.type === 'alert' && autoHandle.alert);
+    if (auto) {
+      // accept = "Leave" for beforeunload, "OK" for alert
+      setTimeout(() => {
+        void handleDialog(tabId, true).then(() => {
+          const note = d.type === 'beforeunload' ? '页面弹出了“离开网站？未保存的更改可能丢失”，已自动选择离开（未发送的草稿会丢失）' : `页面弹出了提示框「${d.message}」，已自动点确定`;
+          dialogNotes.set(tabId, [...(dialogNotes.get(tabId) ?? []), note]);
+        }).catch(() => {});
+      }, 150);
+    }
+  } else if (method === 'Page.javascriptDialogClosed') {
+    openDialogs.delete(tabId);
+  }
 });
-chrome.tabs.onRemoved.addListener((id) => attached.delete(id));
+
+export function pendingDialog(tabId: number): PageDialog | undefined { return openDialogs.get(tabId); }
+
+/** notes about dialogs handled automatically since the last call */
+export function takeDialogNotes(tabId: number): string[] {
+  const n = dialogNotes.get(tabId) ?? [];
+  dialogNotes.delete(tabId);
+  return n;
+}
+
+export async function handleDialog(tabId: number, accept: boolean, promptText?: string) {
+  await chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept, ...(promptText !== undefined ? { promptText } : {}) });
+  openDialogs.delete(tabId);
+}
+
+chrome.debugger.onDetach.addListener((src) => {
+  if (src.tabId !== undefined) { attached.delete(src.tabId); openDialogs.delete(src.tabId); }
+});
+chrome.tabs.onRemoved.addListener((id) => { attached.delete(id); openDialogs.delete(id); dialogNotes.delete(id); });
 
 export async function attach(tabId: number): Promise<void> {
   if (attached.has(tabId)) return;
@@ -29,6 +89,8 @@ export async function attach(tabId: number): Promise<void> {
 
 export async function detach(tabId: number) {
   if (!attached.has(tabId)) return;
+  // never leave a page frozen behind a dialog when we let go of it
+  if (openDialogs.has(tabId)) await handleDialog(tabId, openDialogs.get(tabId)!.type !== 'confirm').catch(() => {});
   attached.delete(tabId);
   await chrome.debugger.detach({ tabId }).catch(() => {});
 }
@@ -39,6 +101,16 @@ export async function detachAll() {
 
 export async function send<T = any>(tabId: number, method: string, params?: Record<string, unknown>): Promise<T> {
   if (!attached.has(tabId)) await attach(tabId);
+  // input events don't return while a native dialog they triggered is open (e.g. a click that
+  // calls confirm()) — return as soon as a dialog appears so the agent can handle it
+  if (method.startsWith('Input.')) {
+    if (openDialogs.has(tabId)) throw new Error('页面上有未处理的弹窗，请先用 handle_dialog 处理');
+    const w = dialogOpened(tabId);
+    try {
+      const r = await Promise.race([chrome.debugger.sendCommand({ tabId }, method, params), w.promise]);
+      return (r === 'dialog' ? undefined : r) as T;
+    } finally { w.cancel(); }
+  }
   return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
 }
 
@@ -57,6 +129,7 @@ export async function click(tabId: number, x: number, y: number, opts: { button?
     await send(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: i, buttons: button === 'left' ? 1 : 2 });
     await sleep(40 + Math.random() * 50);
     await send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: i, buttons: 0 });
+    if (openDialogs.has(tabId)) return; // the click opened a dialog
   }
 }
 
@@ -174,4 +247,9 @@ function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
     const t = setTimeout(() => rej(new Error(msg)), ms);
     p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
   });
+}
+
+/** for diagnostics / e2e: current dialog state without consuming notes */
+export function dialogState() {
+  return { open: [...openDialogs.entries()].map(([tabId, d]) => ({ tabId, ...d })), notes: [...dialogNotes.entries()].map(([tabId, n]) => ({ tabId, n })) };
 }

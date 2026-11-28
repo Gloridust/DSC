@@ -4,7 +4,7 @@ import { loadSettings } from '../../shared/db';
 import * as cdp from '../cdp';
 import * as ws from '../workspace';
 import { normalizeImage } from '../images';
-import { dom, domainBlocked, fail, sleep, text, withImage } from './common';
+import { dialogMessage, dom, domainBlocked, fail, sleep, text, withImage } from './common';
 import { clip } from '../../shared/text';
 import { humanizeText, isVerbatimField, visualLength } from '../../shared/humanize';
 
@@ -40,6 +40,8 @@ async function guardCurrentUrl(t: chrome.tabs.Tab) {
 /** after an input action: short pause, then report url/title changes */
 async function afterAction(t: chrome.tabs.Tab, msg: string) {
   await sleep(700);
+  const d = cdp.pendingDialog(t.id!);
+  if (d && d.type !== 'beforeunload') return text(`${msg}\n${dialogMessage(d)}`, { untrusted: true });
   let now: chrome.tabs.Tab;
   try { now = await chrome.tabs.get(t.id!); } catch { return text(msg + '\n（标签页已关闭）'); }
   let extra = '';
@@ -122,6 +124,7 @@ export const browserTools: AgentTool[] = [
     parameters: { type: 'object', properties: { tab_id: { type: 'integer' } }, required: ['tab_id'] },
     async execute(_id, p: { tab_id: number }) {
       if (!(await ws.isAgentTab(p.tab_id))) return fail('该标签页不在工作区中');
+      await cdp.attach(p.tab_id).catch(() => {});
       await ws.closeTab(p.tab_id);
       return text(`已关闭 tab ${p.tab_id}`);
     },
@@ -136,6 +139,7 @@ export const browserTools: AgentTool[] = [
     summarize: (p) => `导航到 ${p.url}`,
     async execute(_id, p: { url: string; tab_id?: number }) {
       const t = await tab(p.tab_id);
+      await cdp.attach(t.id!).catch(() => {}); // so a "Leave site?" dialog can be seen and handled
       const u = p.url.trim();
       if (u === 'back') await chrome.tabs.goBack(t.id!).catch(() => {});
       else if (u === 'forward') await chrome.tabs.goForward(t.id!).catch(() => {});
@@ -441,6 +445,24 @@ export const browserTools: AgentTool[] = [
         }
       }
       return text(`已等待 ${Math.round((Date.now() - start) / 1000)} 秒${p.until_text ? `，未出现「${p.until_text}」` : ''}`);
+    },
+  },
+  {
+    name: 'handle_dialog',
+    label: '处理弹窗',
+    group: 'browser',
+    risk: 'act',
+    description: '处理浏览器原生弹窗（alert / confirm / prompt / “离开网站？”）。这类弹窗不在网页里，不能用 click。accept=true 表示确定/离开，false 表示取消/留下；prompt 可以填 text。',
+    parameters: { type: 'object', properties: { accept: { type: 'boolean' }, text: { type: 'string' }, tab_id: tabProp }, required: ['accept'] },
+    summarize: (p) => `处理弹窗：${p.accept ? '确定' : '取消'}${p.text ? `（输入「${clip(String(p.text), 40)}」）` : ''}`,
+    async execute(_id, p: { accept: boolean; text?: string; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      const d = cdp.pendingDialog(t.id!);
+      if (!d) return text('当前没有弹窗。');
+      await cdp.handleDialog(t.id!, !!p.accept, p.text);
+      await sleep(600);
+      const now = await chrome.tabs.get(t.id!).catch(() => undefined);
+      return text(`已${p.accept ? '确定' : '取消'}「${clip(d.message, 80)}」${now ? `\n当前页面: ${now.title} — ${now.url}` : ''}`);
     },
   },
   {

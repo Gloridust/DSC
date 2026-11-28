@@ -23,7 +23,7 @@ import { activationDeadline, budgetExceeded, dayStart, isAwake, reschedule, sche
 import { checkQuota, classifySocial, quotaSummary, recordSocial, SOCIAL_LABEL, socialUsage } from './social';
 import { describeTarget } from './tools/browser';
 import { compactIfNeeded, consolidateActivation, recentActivity } from './jobs';
-import { dom } from './tools/common';
+import { dialogMessage, dom } from './tools/common';
 import { thumbnail } from './images';
 
 interface Running {
@@ -100,6 +100,7 @@ export async function wake(reason: ActivationReason): Promise<void> {
   }
   if (reason.type === 'schedule' && !(await isAwake(s))) { await reschedule(); return; }
 
+  cdp.setDialogPolicy({ leave: s.tools.autoLeaveDialogs, alert: s.tools.autoAlertDialogs });
   const run: Running = { id: uid('act_'), ctrl: new AbortController(), steering: [], consumedChatIds: [], waitedMs: 0, pendingSocial: new Map() };
   running = run;
   const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 20_000);
@@ -173,6 +174,16 @@ export async function wake(reason: ActivationReason): Promise<void> {
       beforeToolCall: (call, tool, args, msgs) => gate(s, run, call, tool, args, msgs),
       afterToolCall: async (call, tool, args, result) => {
         await bumpToday({ toolCalls: 1 });
+        // native dialogs: report auto-handled ones and any that is still open
+        const dtab = await ws.peekCurrentTab().catch(() => undefined);
+        if (dtab?.id !== undefined) {
+          const notes = cdp.takeDialogNotes(dtab.id);
+          const open = cdp.pendingDialog(dtab.id);
+          if (notes.length || open) {
+            result = { ...result, content: [...result.content, { type: 'text', text: [...notes, open ? dialogMessage(open) : ''].filter(Boolean).join('\n') }], untrusted: result.untrusted || !!open };
+            await feed({ activationId: run.id, kind: 'system', title: open ? `页面弹窗：${open.message || open.type}` : notes.join('；') });
+          }
+        }
         const social = run.pendingSocial.get(call.id);
         if (social) { run.pendingSocial.delete(call.id); if (!result.isError) await recordSocial(social); }
         const tab = await ws.peekCurrentTab().catch(() => undefined);

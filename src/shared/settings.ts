@@ -176,6 +176,10 @@ export interface ToolSettings {
   keepImages: number;
   /** allow notify_user (desktop notifications) */
   allowNotifications: boolean;
+  /** auto-accept the browser's "Leave site?" dialog when the agent navigates away */
+  autoLeaveDialogs: boolean;
+  /** auto-dismiss plain alert() boxes (their text is reported to the agent) */
+  autoAlertDialogs: boolean;
 }
 
 export interface SafetySettings {
@@ -381,6 +385,8 @@ export const DEFAULT_SETTINGS: Settings = {
     autoScreenshot: false,
     keepImages: 6,
     allowNotifications: true,
+    autoLeaveDialogs: true,
+    autoAlertDialogs: true,
   },
   safety: {
     contentGuard: true,
