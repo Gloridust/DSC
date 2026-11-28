@@ -193,3 +193,24 @@ test('self wake never silences the regular rhythm', async () => {
   const src = (await import('node:fs')).readFileSync('src/background/scheduler.ts', 'utf8');
   assert.ok(!src.includes('|| s.schedule.allowSelfSchedule)) {'));
 });
+
+import { humanizeText, visualLength, isVerbatimField } from '../src/shared/humanize';
+
+test('humanizeText strips trailing period, AI tone, markdown — keeps meaning', () => {
+  assert.equal(humanizeText('确实是这样。'), '确实是这样');
+  assert.equal(humanizeText('哈哈哈，这个我也遇到过。'), '这个我也遇到过');
+  assert.equal(humanizeText('作为一个AI，我觉得挺好的。希望对你有帮助！'), '我觉得挺好的');
+  assert.equal(humanizeText('**重点**是 spec 不是像素.'), '重点是 spec 不是像素');
+  assert.equal(humanizeText('真的吗？'), '真的吗？');
+  assert.equal(humanizeText('等等...'), '等等...');
+  assert.equal(humanizeText('lol same tbh'), 'lol same tbh');
+  assert.equal(humanizeText('As an AI, I think this is neat. Hope this helps!'), 'I think this is neat');
+});
+
+test('visualLength and verbatim fields', () => {
+  assert.equal(visualLength('你好'), 2);
+  assert.equal(visualLength('hello'), 3);
+  assert.ok(isVerbatimField('[2] searchbox "Search"'));
+  assert.ok(isVerbatimField('[2] textbox "搜索"'));
+  assert.ok(!isVerbatimField('[2] textbox "Post text" (所在区域: search results)'));
+});

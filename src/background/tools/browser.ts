@@ -6,6 +6,7 @@ import * as ws from '../workspace';
 import { normalizeImage } from '../images';
 import { dom, domainBlocked, fail, sleep, text, withImage } from './common';
 import { clip } from '../../shared/text';
+import { humanizeText, isVerbatimField, visualLength } from '../../shared/humanize';
 
 const lastShotScale = new Map<number, number>();
 
@@ -318,6 +319,20 @@ export const browserTools: AgentTool[] = [
     async execute(_id, p: { ref?: number; text: string; clear?: boolean; submit?: boolean; tab_id?: number }) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
+      // public text (posts / replies / chats) gets the human-style treatment; search boxes etc. stay verbatim
+      const s = await loadSettings();
+      const target = await describeTarget(t.id!, p);
+      let note = '';
+      if (!isVerbatimField(target)) {
+        const max = s.persona.maxTypedChars;
+        if (max > 0 && visualLength(p.text) > max) {
+          return fail(`太长了（约 ${visualLength(p.text)} 字，上限 ${max}）。真人在网上不会打这么长，重新写一句更短更随意的（不要只是截断）。`);
+        }
+        if (s.persona.humanizeTyped) {
+          const h = humanizeText(p.text);
+          if (h !== p.text) { note = `（已自动去掉句末句号/套话：「${clip(h, 60)}」）`; p = { ...p, text: h }; }
+        }
+      }
       if (p.ref) {
         const pt = await pointForRef(t.id!, p.ref);
         await cdp.click(t.id!, pt.x, pt.y);
@@ -327,7 +342,7 @@ export const browserTools: AgentTool[] = [
       }
       await cdp.typeText(t.id!, p.text);
       if (p.submit) { await sleep(250); await cdp.pressKey(t.id!, 'Enter'); }
-      return afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}`);
+      return afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}${note}`);
     },
   },
   {

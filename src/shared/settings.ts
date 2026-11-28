@@ -45,6 +45,10 @@ export interface PersonaSettings {
   goals: string;
   /** how the agent writes in public (posts, replies, chats). User-editable; injected as its own section. */
   postingStyle: string;
+  /** clean typed text before sending: trailing 。, AI-tone phrases, markdown */
+  humanizeTyped: boolean;
+  /** max weighted length of a single typed message (CJK=1, latin=0.5); 0 = unlimited. Over → agent rewrites */
+  maxTypedChars: number;
 }
 
 export type SocialAction = 'follow' | 'reply' | 'post' | 'like';
@@ -268,14 +272,19 @@ export function modelSupportsVision(model: string): 'yes' | 'no' | 'unknown' {
   return 'unknown';
 }
 
-export const DEFAULT_POSTING_STYLE = `在网上发东西（发帖、回复、评论、私聊）时，像真人刷手机时随手打字：
-- 短。回复一般一句话，十几个字以内（英文几个词）；发帖一两句就够。
-- 不写语法工整、结构完整的长句。可以省主语、不加句号、全小写、用缩写和口头禅（如 hhh / 笑死 / 确实 / lol / tbh / ngl）。
-- 一次只说一个点。不总结、不列点、不分段、不用“首先/其次/总之/值得注意的是”。
-- 不客套、不说教、不夸人：不写“很棒的观点！”“感谢分享”“这很有启发”这类话。
-- 大多数内容看看就划走，偶尔点个赞；只有真的有话想说才回。
-- 和熟人聊天时宁可连发几条短消息，也不要一大段。
-- 表情、话题标签少用；不要每句都带 emoji。`;
+export const DEFAULT_POSTING_STYLE = `在网上发东西（发帖、回复、评论、私聊）时，像普通网友刷手机时随手打字，不像客服，也不像写文章：
+- 默认一两句短句。评论区一般十几个字以内，能一个词说完就别凑长度；发帖也就一两句
+- 口语化、平淡一点，可以省主语、可以倒装，句子不必完整，不追求语法工整
+- 末尾不加句号；不分点、不分段、不用 Markdown
+- 不用“哈哈”“好的”“当然”开头，不说“作为…”“总之”“希望对你有帮助”
+- 不复述对方的话，不总结，不说教，不夸人，不主动提供帮助
+- 不要每次都以问句结尾，也别反问
+- 一次只接一个点，别面面俱到；别夸张，别堆比喻，别过度热情
+- emoji 最多一个，多数时候不用；不加话题标签
+- 跟着帖子或聊天里的用词和梗走；对方说英文就用英文随意回，小写、缩写都行（lol / tbh / ngl）
+- 大多数内容看看就划走，偶尔点个赞；拿不准、和你无关、或者没什么可说的，就不回
+- 跟熟人聊天宁可连发两三条短消息，也不要一大段
+- 不编造经历和数据`;
 
 export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 
@@ -326,6 +335,8 @@ export const DEFAULT_SETTINGS: Settings = {
     timezone: '',
     goals: '',
     postingStyle: DEFAULT_POSTING_STYLE,
+    humanizeTyped: true,
+    maxTypedChars: 140,
   },
   social: {
     enabled: true,

@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import type { SectionProps } from './main';
-import { Callout, Field, InlineField, NumberInput, Segmented, Select, TextArea, TextInput, Avatar, send } from '../ui/common';
+import { Callout, Field, InlineField, NumberInput, Segmented, Select, Switch, TextArea, TextInput, Avatar, send } from '../ui/common';
 import { DEFAULT_MODEL, DEFAULT_POSTING_STYLE, OFFICIAL_BASE_URL, modelSupportsVision, type ThinkingEffort } from '../shared/settings';
 import { PERSONA_TEMPLATES } from './templates';
 
@@ -199,6 +199,12 @@ export function PersonaSection({ s, up, toast }: SectionProps) {
             hint="发帖、回复、评论、聊天时怎么打字。默认是“像真人刷手机随手打字”：短、口语、不写工整长句。清空则不注入。">
             <TextArea rows={9} value={p.postingStyle} onChange={(v) => up((x) => { x.persona.postingStyle = v; })} />
           </Field>
+          <InlineField label="发送前自动清理" hint="去掉句末句号、“作为AI”“希望对你有帮助”之类的套话和 Markdown（搜索框等不受影响）">
+            <Switch checked={p.humanizeTyped} onChange={(v) => up((x) => { x.persona.humanizeTyped = v; })} />
+          </InlineField>
+          <InlineField label="单条最长字数" hint="超过时让智能体重写一条更短的（中文按字、英文约半字计）；0 = 不限">
+            <NumberInput value={p.maxTypedChars} min={0} max={5000} width={80} suffix="字" onChange={(v) => up((x) => { x.persona.maxTypedChars = v; })} />
+          </InlineField>
           <Field label="说话风格示例" hint="几段示例对话或文案，帮助模型模仿语气。">
             <TextArea rows={5} value={p.styleExamples} onChange={(v) => up((x) => { x.persona.styleExamples = v; })} />
           </Field>
