@@ -122,3 +122,95 @@ test('vision compatibility', () => {
 test('normPath sanitises', () => {
   assert.equal(normPath('saved//x/../y/a:b.jpg'), '/saved/y/a_b.jpg');
 });
+
+import { activationDeadline } from '../src/background/scheduler';
+import { DEFAULT_SETTINGS } from '../src/shared/settings';
+
+test('v1 settings migrate to loose defaults, but keep user-customised values', () => {
+  const s = mergeSettings({ version: 1, budget: { maxActivationsPerDay: 48, maxTokensPerDay: 5_000_000, maxCostPerDay: 3 }, schedule: { maxStepsPerActivation: 40, maxMinutesPerActivation: 20 } });
+  assert.equal(s.version, 2);
+  assert.equal(s.budget.maxActivationsPerDay, 0);
+  assert.equal(s.budget.maxTokensPerDay, 0);
+  assert.equal(s.budget.maxCostPerDay, 3); // user changed it → kept
+  assert.equal(s.schedule.maxStepsPerActivation, 0);
+  assert.equal(s.schedule.maxMinutesPerActivation, 20); // user changed it → kept
+});
+
+test('fresh defaults are unlimited budgets', () => {
+  const s = mergeSettings(undefined);
+  assert.equal(s.budget.maxCostPerDay, 0);
+  assert.equal(s.budget.maxTokensPerDay, 0);
+  assert.equal(s.budget.maxActivationsPerDay, 0);
+  assert.equal(s.schedule.maxStepsPerActivation, 0);
+  assert.equal(s.schedule.maxMinutesPerActivation, 0);
+});
+
+test('activation deadline: unlimited → block hard end for scheduled, safety net for chats', () => {
+  const s = structuredClone(DEFAULT_SETTINGS);
+  const t0 = 1_000_000_000_000;
+  const hardEnd = t0 + 90 * 60_000;
+  assert.equal(activationDeadline(s, { type: 'schedule' }, t0, hardEnd, () => 0)(), hardEnd);
+  assert.equal(activationDeadline(s, { type: 'user' }, t0, hardEnd, () => 0)(), t0 + 2 * 3600_000);
+  // block nearly over: still at least 5 minutes
+  assert.equal(activationDeadline(s, { type: 'self' }, t0, t0 + 60_000, () => 0)(), t0 + 5 * 60_000);
+  // explicit limit wins when shorter; approval wait time is excluded
+  s.schedule.maxMinutesPerActivation = 10;
+  assert.equal(activationDeadline(s, { type: 'schedule' }, t0, hardEnd, () => 30_000)(), t0 + 10 * 60_000 + 30_000);
+});
+
+import { classifySocial, checkQuota } from '../src/background/social';
+
+test('classifySocial: X / TikTok / Telegram style labels', () => {
+  assert.equal(classifySocial('click', { ref: 1 }, '[11] button "Follow @emollick"'), 'follow');
+  assert.equal(classifySocial('click', { ref: 1 }, '[11] button "关注"'), 'follow');
+  assert.equal(classifySocial('click', { ref: 1 }, '[11] button "Following @simonw"'), null);
+  assert.equal(classifySocial('click', { ref: 1 }, '[11] button "已关注"'), null);
+  assert.equal(classifySocial('click', { ref: 1 }, '[91] button "163 Replies. Reply"'), null); // opens composer only
+  assert.equal(classifySocial('click', { ref: 1 }, '[129] button "Reply"'), 'reply');
+  assert.equal(classifySocial('click', { ref: 1 }, '[5] button "Post"', 'https://x.com/home'), 'post');
+  assert.equal(classifySocial('click', { ref: 1 }, '[5] button "Post"', 'https://x.com/a/status/123'), 'reply');
+  assert.equal(classifySocial('click', { ref: 1 }, '[7] button "1.2K Likes. Like"'), 'like');
+  assert.equal(classifySocial('click', { ref: 1 }, '[7] button "Liked"'), null);
+  assert.equal(classifySocial('click', { ref: 1 }, '[3] link "Home"'), null);
+  assert.equal(classifySocial('type', { submit: true }, '[2] textbox "Add comment..."'), 'reply');
+  assert.equal(classifySocial('type', { submit: false }, '[2] textbox "Add comment..."'), null);
+});
+
+test('checkQuota: per-day, per-hour and min gap', () => {
+  const s = mergeSettings(undefined);
+  const now = 1_800_000_000_000;
+  assert.match(checkQuota(s, { action: 'follow', hour: 0, day: 3 }, now)!, /今天/);
+  assert.match(checkQuota(s, { action: 'reply', hour: 3, day: 3 }, now)!, /小时/);
+  assert.match(checkQuota(s, { action: 'reply', hour: 0, day: 1, lastTs: now - 60_000 }, now)!, /等/);
+  assert.equal(checkQuota(s, { action: 'reply', hour: 0, day: 1, lastTs: now - 3600_000 }, now), null);
+  assert.equal(checkQuota(s, { action: 'like', hour: 99, day: 999 }, now), null); // unlimited by default
+  s.social.enabled = false;
+  assert.equal(checkQuota(s, { action: 'follow', hour: 9, day: 9 }, now), null);
+});
+
+test('self wake never silences the regular rhythm', async () => {
+  // planNextWake needs storage; covered indirectly — here just assert the old override condition is gone
+  const src = (await import('node:fs')).readFileSync('src/background/scheduler.ts', 'utf8');
+  assert.ok(!src.includes('|| s.schedule.allowSelfSchedule)) {'));
+});
+
+import { humanizeText, visualLength, isVerbatimField } from '../src/shared/humanize';
+
+test('humanizeText strips trailing period, AI tone, markdown — keeps meaning', () => {
+  assert.equal(humanizeText('确实是这样。'), '确实是这样');
+  assert.equal(humanizeText('哈哈哈，这个我也遇到过。'), '这个我也遇到过');
+  assert.equal(humanizeText('作为一个AI，我觉得挺好的。希望对你有帮助！'), '我觉得挺好的');
+  assert.equal(humanizeText('**重点**是 spec 不是像素.'), '重点是 spec 不是像素');
+  assert.equal(humanizeText('真的吗？'), '真的吗？');
+  assert.equal(humanizeText('等等...'), '等等...');
+  assert.equal(humanizeText('lol same tbh'), 'lol same tbh');
+  assert.equal(humanizeText('As an AI, I think this is neat. Hope this helps!'), 'I think this is neat');
+});
+
+test('visualLength and verbatim fields', () => {
+  assert.equal(visualLength('你好'), 2);
+  assert.equal(visualLength('hello'), 3);
+  assert.ok(isVerbatimField('[2] searchbox "Search"'));
+  assert.ok(isVerbatimField('[2] textbox "搜索"'));
+  assert.ok(!isVerbatimField('[2] textbox "Post text" (所在区域: search results)'));
+});

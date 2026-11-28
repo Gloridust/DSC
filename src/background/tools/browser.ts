@@ -6,8 +6,21 @@ import * as ws from '../workspace';
 import { normalizeImage } from '../images';
 import { dom, domainBlocked, fail, sleep, text, withImage } from './common';
 import { clip } from '../../shared/text';
+import { humanizeText, isVerbatimField, visualLength } from '../../shared/humanize';
 
 const lastShotScale = new Map<number, number>();
+
+/** describe what a click/type would hit — by ref, or by screenshot coordinates */
+export async function describeTarget(tabId: number, args: any): Promise<string> {
+  try {
+    if (typeof args?.ref === 'number') return (await dom<string>(tabId, 'describe', args.ref)) ?? '';
+    if (typeof args?.x === 'number' && typeof args?.y === 'number') {
+      const k = lastShotScale.get(tabId) ?? 1;
+      return (await dom<string>(tabId, 'elementAt', args.x / k, args.y / k)) ?? '';
+    }
+  } catch { /* page may be gone */ }
+  return '';
+}
 
 async function tab(tabId?: number): Promise<chrome.tabs.Tab> {
   if (tabId !== undefined) {
@@ -306,6 +319,20 @@ export const browserTools: AgentTool[] = [
     async execute(_id, p: { ref?: number; text: string; clear?: boolean; submit?: boolean; tab_id?: number }) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
+      // public text (posts / replies / chats) gets the human-style treatment; search boxes etc. stay verbatim
+      const s = await loadSettings();
+      const target = await describeTarget(t.id!, p);
+      let note = '';
+      if (!isVerbatimField(target)) {
+        const max = s.persona.maxTypedChars;
+        if (max > 0 && visualLength(p.text) > max) {
+          return fail(`太长了（约 ${visualLength(p.text)} 字，上限 ${max}）。真人在网上不会打这么长，重新写一句更短更随意的（不要只是截断）。`);
+        }
+        if (s.persona.humanizeTyped) {
+          const h = humanizeText(p.text);
+          if (h !== p.text) { note = `（已自动去掉句末句号/套话：「${clip(h, 60)}」）`; p = { ...p, text: h }; }
+        }
+      }
       if (p.ref) {
         const pt = await pointForRef(t.id!, p.ref);
         await cdp.click(t.id!, pt.x, pt.y);
@@ -315,7 +342,7 @@ export const browserTools: AgentTool[] = [
       }
       await cdp.typeText(t.id!, p.text);
       if (p.submit) { await sleep(250); await cdp.pressKey(t.id!, 'Enter'); }
-      return afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}`);
+      return afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}${note}`);
     },
   },
   {
@@ -342,10 +369,10 @@ export const browserTools: AgentTool[] = [
     description: '滚动页面或某个可滚动区域（ref）。amount 为屏数，默认 1。刷信息流时常用。',
     parameters: {
       type: 'object',
-      properties: { direction: { type: 'string', enum: ['down', 'up'] }, amount: { type: 'number' }, ref: refProp, tab_id: tabProp },
-      required: ['direction'],
+      properties: { direction: { type: 'string', enum: ['down', 'up'], description: '默认 down' }, amount: { type: 'number' }, ref: refProp, tab_id: tabProp },
+      required: [],
     },
-    async execute(_id, p: { direction: 'down' | 'up'; amount?: number; ref?: number; tab_id?: number }) {
+    async execute(_id, p: { direction?: 'down' | 'up'; amount?: number; ref?: number; tab_id?: number }) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
       const info = await dom<any>(t.id!, 'scrollInfo');

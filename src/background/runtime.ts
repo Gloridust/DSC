@@ -2,7 +2,7 @@
  * Activation orchestration: one "activation" = the agent waking up, doing things, going back to rest.
  */
 import type { ActivationReason, ChatMessage, LlmMessage, ToolCall, ToolResultContent, AgentTool } from '../shared/types';
-import type { Settings } from '../shared/settings';
+import type { Settings, SocialAction } from '../shared/settings';
 import { modelSupportsVision } from '../shared/settings';
 import { STORES, dbLatest, dbPut, loadSettings, patchSettings, uid } from '../shared/db';
 import { getCoreBlocks, recall, formatCard } from '../shared/memory';
@@ -19,7 +19,9 @@ import * as ws from './workspace';
 import * as cdp from './cdp';
 import { looksHarmless, reviewAction, screenResult } from './guard';
 import { requestApproval, pendingApprovals } from './approvals';
-import { budgetExceeded, isAwake, reschedule, scheduleNote } from './scheduler';
+import { activationDeadline, budgetExceeded, dayStart, isAwake, reschedule, scheduleNote } from './scheduler';
+import { checkQuota, classifySocial, quotaSummary, recordSocial, SOCIAL_LABEL, socialUsage } from './social';
+import { describeTarget } from './tools/browser';
 import { compactIfNeeded, consolidateActivation, recentActivity } from './jobs';
 import { dom } from './tools/common';
 import { thumbnail } from './images';
@@ -33,6 +35,8 @@ interface Running {
   /** ms spent waiting for user approvals (not counted against the time limit) */
   waitedMs: number;
   waitingSince?: number;
+  /** social actions that passed the quota check, recorded once they succeed */
+  pendingSocial: Map<string, SocialAction>;
 }
 
 let running: Running | null = null;
@@ -96,13 +100,15 @@ export async function wake(reason: ActivationReason): Promise<void> {
   }
   if (reason.type === 'schedule' && !(await isAwake(s))) { await reschedule(); return; }
 
-  const run: Running = { id: uid('act_'), ctrl: new AbortController(), steering: [], consumedChatIds: [], waitedMs: 0 };
+  const run: Running = { id: uid('act_'), ctrl: new AbortController(), steering: [], consumedChatIds: [], waitedMs: 0, pendingSocial: new Map() };
   running = run;
   const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 20_000);
-  const startedAtMs = Date.now();
+  // deadline is set once the schedule context is known; the loop wraps up gracefully at the deadline,
+  // this timer is only the hard backstop (deadline + 2 min) and pauses while the user is deciding
+  let deadline = () => Infinity;
   const hardTimer = setInterval(() => {
-    if (run.waitingSince) return; // never cut off while the user is deciding
-    if (Date.now() - startedAtMs - run.waitedMs > (s.schedule.maxMinutesPerActivation + 2) * 60_000) { run.stopReason = '超过单次活动时长上限'; run.ctrl.abort(); }
+    if (run.waitingSince) return;
+    if (Date.now() > deadline() + 2 * 60_000) { run.stopReason = '超过单次活动时长上限'; run.ctrl.abort(); }
   }, 10_000);
   let messages: LlmMessage[] = [];
   let endSummary: string | undefined;
@@ -121,6 +127,7 @@ export async function wake(reason: ActivationReason): Promise<void> {
 
     // ---- schedule context & workspace ----
     const sched = await scheduleNote(s);
+    deadline = activationDeadline(s, reason, startedAt, sched.occ?.hardEnd, () => run.waitedMs);
     const homeTabs = [...s.tools.homeTabs, ...(sched.firstInBlock && sched.occ ? sched.occ.block.homeTabs : [])];
     try { await ws.prepare(homeTabs); } catch (e) { await feed({ activationId: run.id, kind: 'error', title: '打开主页失败', body: String((e as Error).message) }); }
 
@@ -142,17 +149,18 @@ export async function wake(reason: ActivationReason): Promise<void> {
       pinnedKnowledge: await pinnedKnowledge(4000),
       tabs: await ws.agentTabs(),
       maxSteps: s.schedule.maxStepsPerActivation,
-      maxMinutes: s.schedule.maxMinutesPerActivation,
+      endsAt: deadline(),
     });
+    const pace = quotaSummary(s, await socialUsage(await dayStart(s)));
     messages = [
       { role: 'system', content: buildSystemPrompt(s, skills) },
-      { role: 'user', content: `${ctx}\n\n<schedule>\n${sched.text}\n</schedule>` },
+      { role: 'user', content: `${ctx}\n\n<schedule>\n${sched.text}\n</schedule>${pace ? `\n\n<social_pace>\n${pace}\n</social_pace>` : ''}` },
     ];
 
     const end = await runLoop(messages, {
       tools,
-      maxSteps: s.schedule.maxStepsPerActivation,
-      deadline: () => startedAt + run.waitedMs + s.schedule.maxMinutesPerActivation * 60_000,
+      maxSteps: s.schedule.maxStepsPerActivation > 0 ? s.schedule.maxStepsPerActivation : Infinity,
+      deadline,
       keepImages: s.tools.keepImages,
       llm: async (msgs, signal) => {
         const r = await chat(s.model, { messages: msgs, tools: toolSpecs(tools), signal });
@@ -165,6 +173,8 @@ export async function wake(reason: ActivationReason): Promise<void> {
       beforeToolCall: (call, tool, args, msgs) => gate(s, run, call, tool, args, msgs),
       afterToolCall: async (call, tool, args, result) => {
         await bumpToday({ toolCalls: 1 });
+        const social = run.pendingSocial.get(call.id);
+        if (social) { run.pendingSocial.delete(call.id); if (!result.isError) await recordSocial(social); }
         const tab = await ws.peekCurrentTab().catch(() => undefined);
         const g = await screenResult(tool, args, result, s, run.ctrl.signal, tab?.url ?? 'unknown');
         if (g.flagged) {
@@ -240,12 +250,25 @@ async function resultThumb(r: ToolResultContent): Promise<string | undefined> {
 /** policy gate: auto / review (LLM reviewer) / ask (user approval) */
 async function gate(s: Settings, run: Running, call: ToolCall, tool: AgentTool, args: any, msgs: LlmMessage[]): Promise<{ block?: string } | void> {
   const policy = policyOf(tool, s);
-  if (policy === 'auto') return;
   if (policy === 'off') return { block: '该工具已被用户禁用' };
 
   const tab = await ws.peekCurrentTab().catch(() => undefined);
   let targetDesc = '';
-  if (tab?.id !== undefined && typeof args?.ref === 'number') targetDesc = await dom<string>(tab.id, 'describe', args.ref).catch(() => '');
+  if (tab?.id !== undefined && (tool.name === 'click' || tool.name === 'type' || tool.name === 'select_option')) targetDesc = await describeTarget(tab.id, args);
+
+  // 互动节奏: rate-limit follows / replies / posts / likes regardless of the tool policy
+  const social = classifySocial(tool.name, args, targetDesc, tab?.url ?? '');
+  if (social) {
+    const usage = (await socialUsage(await dayStart(s))).find((u) => u.action === social)!;
+    const over = checkQuota(s, usage);
+    if (over) {
+      await feed({ activationId: run.id, kind: 'guard', level: 'info', title: `互动节奏：拦下了一次${SOCIAL_LABEL[social]}`, body: over });
+      return { block: `${over}。这不是错误，换点别的事做，或者结束这次活动。` };
+    }
+    run.pendingSocial.set(call.id, social);
+  }
+  if (policy === 'auto') return;
+
   const summary = (tool.summarize?.(args) ?? tool.label) + (targetDesc ? ` → ${clip(targetDesc.split(' (所在区域')[0], 100)}` : '');
 
   let decision: 'allow' | 'deny' | 'ask' = policy === 'ask' ? 'ask' : 'allow';

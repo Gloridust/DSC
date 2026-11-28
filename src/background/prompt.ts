@@ -23,6 +23,7 @@ export function buildSystemPrompt(s: Settings, skills: SiteSkill[]): string {
   if (p.goals.trim()) parts.push(`<standing_goals note="由用户本人填写">\n${p.goals.trim()}\n</standing_goals>`);
   if (p.styleExamples.trim()) parts.push(`<style_examples note="由用户本人填写">\n${p.styleExamples.trim()}\n</style_examples>`);
   if (p.language.trim()) parts.push(`<language>${p.language.trim()}</language>`);
+  if (p.postingStyle.trim()) parts.push(`<posting_style note="由用户设定的网上发言习惯">\n${p.postingStyle.trim()}\n</posting_style>`);
 
   // ---- 2. operational framework ----
   parts.push(`<environment>
@@ -81,8 +82,10 @@ export interface ActivationContextInput {
   chat: ChatMessage[];
   pinnedKnowledge: string;
   tabs: chrome.tabs.Tab[];
+  /** 0 = unlimited */
   maxSteps: number;
-  maxMinutes: number;
+  /** epoch ms when the activation must wrap up */
+  endsAt: number;
 }
 
 export function buildActivationContext(c: ActivationContextInput): string {
@@ -93,7 +96,7 @@ export function buildActivationContext(c: ActivationContextInput): string {
 当前时间: ${formatNow(new Date(), tz)}
 唤醒原因: ${REASON_LABEL[c.reason.type]}${c.reason.detail ? `（${c.reason.detail}）` : ''}
 上次活动: ${c.lastActivationAt ? relTime(c.lastActivationAt, now) : '这是第一次活动'}
-本次限制: 最多 ${c.maxSteps} 步，约 ${c.maxMinutes} 分钟
+本次限制: ${c.maxSteps > 0 ? `最多 ${c.maxSteps} 步，` : ''}最晚 ${formatNow(new Date(c.endsAt), tz).split(' ')[1]} 结束（做完想做的事可以随时结束）
 </activation>`);
 
   const core = c.core.filter((b) => b.value.trim());

@@ -46,7 +46,7 @@ export const systemTools: AgentTool[] = [
     label: '安排下次醒来',
     group: 'system',
     risk: 'read',
-    description: '决定下一次什么时候醒来，以及醒来要做什么（会受用户设置的作息与频率限制）。例如：等对方回复后 10 分钟再看看；晚上 9 点发一条推文。',
+    description: '给自己定一个额外的提醒：在某个时间醒来做某件事（例如：等对方回复后 10 分钟再看看；晚上 9 点发一条推文）。它不会取消作息时段内的例行醒来，所以不需要用它来安排“下一次活动”。同一时间只保留最近定的一个提醒。',
     parameters: {
       type: 'object',
       properties: {

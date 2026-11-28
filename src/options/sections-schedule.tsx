@@ -1,6 +1,8 @@
 import type { SectionProps } from './main';
 import { Callout, Chips, Field, InlineField, NumberInput, Segmented, Switch, TextArea, TextInput, Icon, send } from '../ui/common';
-import { newBlock, type Routine, type ScheduleBlock, type TitleTrigger } from '../shared/settings';
+import { newBlock, type Routine, type ScheduleBlock, type SocialAction, type TitleTrigger } from '../shared/settings';
+
+const SOCIAL_NAMES: Record<SocialAction, string> = { follow: '关注别人', reply: '回复 / 评论', post: '发帖', like: '点赞' };
 import { hmToMin } from '../shared/text';
 
 const DAY_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
@@ -183,13 +185,31 @@ export function ScheduleSection({ s, up }: SectionProps) {
       </section>
 
       <section class="section">
+        <div class="section-title">互动节奏</div>
+        <div class="card">
+          <InlineField label="限制关注、回复、发帖、点赞的频率" hint="超出上限的动作会被直接拦下；智能体每次醒来也会看到今天还剩多少">
+            <Switch checked={s.social.enabled} onChange={(v) => up((x) => { x.social.enabled = v; })} />
+          </InlineField>
+          {s.social.enabled && (['follow', 'reply', 'post', 'like'] as SocialAction[]).map((a) => (
+            <InlineField label={SOCIAL_NAMES[a]} hint="每小时 / 每天最多几次，以及两次之间至少隔多久；0 = 不限">
+              <span class="row" style={{ flexWrap: 'nowrap' }}>
+                <NumberInput value={s.social.limits[a].perHour} min={0} max={200} width={60} suffix="/时" onChange={(v) => up((x) => { x.social.limits[a].perHour = v; })} />
+                <NumberInput value={s.social.limits[a].perDay} min={0} max={2000} width={66} suffix="/天" onChange={(v) => up((x) => { x.social.limits[a].perDay = v; })} />
+                <NumberInput value={s.social.minGapMin[a]} min={0} max={1440} width={60} suffix="分钟间隔" onChange={(v) => up((x) => { x.social.minGapMin[a] = v; })} />
+              </span>
+            </InlineField>
+          ))}
+        </div>
+      </section>
+
+      <section class="section">
         <div class="section-title">单次活动</div>
         <div class="card">
-          <InlineField label="最多步数" hint="一步 = 一次模型调用">
-            <NumberInput value={sc.maxStepsPerActivation} min={3} max={300} onChange={(v) => up((x) => { x.schedule.maxStepsPerActivation = v; })} />
+          <InlineField label="最多步数" hint="一步 = 一次模型调用；0 = 不限">
+            <NumberInput value={sc.maxStepsPerActivation} min={0} max={2000} onChange={(v) => up((x) => { x.schedule.maxStepsPerActivation = v; })} />
           </InlineField>
-          <InlineField label="最长时长">
-            <NumberInput value={sc.maxMinutesPerActivation} min={1} max={120} suffix="分钟" onChange={(v) => up((x) => { x.schedule.maxMinutesPerActivation = v; })} />
+          <InlineField label="最长时长" hint="0 = 不限：例行活动最晚到时段的硬截止，其他情况最长 2 小时">
+            <NumberInput value={sc.maxMinutesPerActivation} min={0} max={600} suffix="分钟" onChange={(v) => up((x) => { x.schedule.maxMinutesPerActivation = v; })} />
           </InlineField>
           <InlineField label="工作区" hint="智能体在哪里打开网页">
             <Segmented value={sc.workspace} options={[['window', '独立窗口'], ['group', '当前窗口的标签组']]} onChange={(v) => up((x) => { x.schedule.workspace = v; })} />

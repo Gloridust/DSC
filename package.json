@@ -1,6 +1,6 @@
 {
   "name": "dsc-browser-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "DSC — 养在浏览器里的 DeepSeek 智能体（Chrome MV3 扩展）",
   "type": "module",

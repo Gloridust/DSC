@@ -43,6 +43,24 @@ export interface PersonaSettings {
   timezone: string;
   /** standing goals / routines in natural language, e.g. "每天发 2-3 条推文" */
   goals: string;
+  /** how the agent writes in public (posts, replies, chats). User-editable; injected as its own section. */
+  postingStyle: string;
+  /** clean typed text before sending: trailing 。, AI-tone phrases, markdown */
+  humanizeTyped: boolean;
+  /** max weighted length of a single typed message (CJK=1, latin=0.5); 0 = unlimited. Over → agent rewrites */
+  maxTypedChars: number;
+}
+
+export type SocialAction = 'follow' | 'reply' | 'post' | 'like';
+
+export interface RateLimit { perHour: number; perDay: number }
+
+/** 互动节奏: caps on public social actions (0 = unlimited). Enforced before the action runs. */
+export interface SocialSettings {
+  enabled: boolean;
+  limits: Record<SocialAction, RateLimit>;
+  /** minimum minutes between two actions of the same kind (0 = none) */
+  minGapMin: Record<SocialAction, number>;
 }
 
 export interface TimeRange { start: string; end: string } // "HH:MM"
@@ -116,9 +134,9 @@ export interface ScheduleSettings {
   routinesIgnoreSleep: boolean;
   routines: Routine[];
   triggers: TitleTrigger[];
-  /** max agent steps (LLM calls) per activation */
+  /** max agent steps (LLM calls) per activation; 0 = unlimited */
   maxStepsPerActivation: number;
-  /** hard wall-clock limit per activation */
+  /** wall-clock limit per activation in minutes; 0 = unlimited (bounded by the block's hard end) */
   maxMinutesPerActivation: number;
   /** what to do with the agent's tabs after an activation */
   tabPolicy: 'keep' | 'close-new' ;
@@ -226,6 +244,7 @@ export interface UiSettings {
 
 export interface Settings {
   version: number;
+  social: SocialSettings;
   onboarded: boolean;
   paused: boolean;
   model: ModelSettings;
@@ -253,6 +272,20 @@ export function modelSupportsVision(model: string): 'yes' | 'no' | 'unknown' {
   return 'unknown';
 }
 
+export const DEFAULT_POSTING_STYLE = `在网上发东西（发帖、回复、评论、私聊）时，像普通网友刷手机时随手打字，不像客服，也不像写文章：
+- 默认一两句短句。评论区一般十几个字以内，能一个词说完就别凑长度；发帖也就一两句
+- 口语化、平淡一点，可以省主语、可以倒装，句子不必完整，不追求语法工整
+- 末尾不加句号；不分点、不分段、不用 Markdown
+- 不用“哈哈”“好的”“当然”开头，不说“作为…”“总之”“希望对你有帮助”
+- 不复述对方的话，不总结，不说教，不夸人，不主动提供帮助
+- 不要每次都以问句结尾，也别反问
+- 一次只接一个点，别面面俱到；别夸张，别堆比喻，别过度热情
+- emoji 最多一个，多数时候不用；不加话题标签
+- 跟着帖子或聊天里的用词和梗走；对方说英文就用英文随意回，小写、缩写都行（lol / tbh / ngl）
+- 大多数内容看看就划走，偶尔点个赞；拿不准、和你无关、或者没什么可说的，就不回
+- 跟熟人聊天宁可连发两三条短消息，也不要一大段
+- 不编造经历和数据`;
+
 export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 
 export function newBlock(partial: Partial<ScheduleBlock> = {}): ScheduleBlock {
@@ -274,7 +307,7 @@ export function newBlock(partial: Partial<ScheduleBlock> = {}): ScheduleBlock {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  version: 1,
+  version: 2,
   onboarded: false,
   paused: true,
   model: {
@@ -284,13 +317,13 @@ export const DEFAULT_SETTINGS: Settings = {
     model: DEFAULT_MODEL,
     thinking: 'high',
     temperature: 1.0,
-    maxOutputTokens: 16000,
+    maxOutputTokens: 32000,
     guardModel: DEFAULT_MODEL,
     guardThinking: 'none',
     extraHeaders: '',
     userId: '',
     requestTimeoutSec: 180,
-    maxRetries: 3,
+    maxRetries: 5,
   },
   persona: {
     name: '',
@@ -301,6 +334,19 @@ export const DEFAULT_SETTINGS: Settings = {
     language: '',
     timezone: '',
     goals: '',
+    postingStyle: DEFAULT_POSTING_STYLE,
+    humanizeTyped: true,
+    maxTypedChars: 140,
+  },
+  social: {
+    enabled: true,
+    limits: {
+      follow: { perHour: 1, perDay: 3 },
+      reply: { perHour: 3, perDay: 15 },
+      post: { perHour: 2, perDay: 6 },
+      like: { perHour: 0, perDay: 0 },
+    },
+    minGapMin: { follow: 30, reply: 8, post: 30, like: 0 },
   },
   schedule: {
     enabled: true,
@@ -311,14 +357,14 @@ export const DEFAULT_SETTINGS: Settings = {
     intervalMinMin: 30,
     intervalMaxMin: 90,
     allowSelfSchedule: true,
-    selfWakeMinMin: 5,
+    selfWakeMinMin: 1,
     selfWakeWhileAsleep: false,
     wakeOnUserChat: true,
     routinesIgnoreSleep: true,
     routines: [],
     triggers: [],
-    maxStepsPerActivation: 40,
-    maxMinutesPerActivation: 15,
+    maxStepsPerActivation: 0,
+    maxMinutesPerActivation: 0,
     tabPolicy: 'keep',
     workspace: 'window',
     backgroundWindow: true,
@@ -333,7 +379,7 @@ export const DEFAULT_SETTINGS: Settings = {
     screenshotQuality: 60,
     screenshotMaxWidth: 1280,
     autoScreenshot: false,
-    keepImages: 3,
+    keepImages: 6,
     allowNotifications: true,
   },
   safety: {
@@ -346,7 +392,7 @@ export const DEFAULT_SETTINGS: Settings = {
     fastPathClicks: true,
     rules:
       '- 不允许任何付款、转账、购买、充值、打赏。\n- 不允许输入或泄露密码、验证码、API Key、身份证号、银行卡号。\n- 不允许修改账号设置、隐私设置、登录状态（如退出登录、改密码）。\n- 不允许删除账号、删除聊天记录或已发布的内容。\n- 不允许向陌生人发送用户的私人信息。',
-    approvalTimeoutMin: 30,
+    approvalTimeoutMin: 60,
     onApprovalTimeout: 'deny',
     guardMinChars: 200,
     pauseAfterBlocks: 3,
@@ -354,10 +400,10 @@ export const DEFAULT_SETTINGS: Settings = {
   memory: {
     enabled: true,
     coreLimit: 4000,
-    recallK: 8,
+    recallK: 10,
     autoSummarize: true,
     reflectionTime: '23:50',
-    compactAtTokens: 120000,
+    compactAtTokens: 300000,
     keepRecentMessages: 12,
     recencyHalfLifeDays: 7,
     embedBaseUrl: '',
@@ -365,20 +411,53 @@ export const DEFAULT_SETTINGS: Settings = {
     embedModel: '',
   },
   budget: {
-    maxActivationsPerDay: 48,
-    maxTokensPerDay: 5_000_000,
-    maxCostPerDay: 1,
+    maxActivationsPerDay: 0,
+    maxTokensPerDay: 0,
+    maxCostPerDay: 0,
     preferOffPeak: false,
   },
   ui: {
     notifyOnAgentMessage: true,
     showThoughts: true,
-    logRetentionDays: 14,
+    logRetentionDays: 30,
   },
 };
 
+/**
+ * v1 → v2: limits loosened. Values still equal to the old v1 defaults (i.e. the user never changed
+ * them) move to the new defaults; anything the user customised is kept.
+ */
+const V1_DEFAULTS: Array<[string, unknown, unknown]> = [
+  ['model.maxOutputTokens', 16000, 32000],
+  ['model.maxRetries', 3, 5],
+  ['schedule.selfWakeMinMin', 5, 1],
+  ['schedule.maxStepsPerActivation', 40, 0],
+  ['schedule.maxMinutesPerActivation', 15, 0],
+  ['tools.keepImages', 3, 6],
+  ['safety.approvalTimeoutMin', 30, 60],
+  ['memory.recallK', 8, 10],
+  ['memory.compactAtTokens', 120000, 300000],
+  ['budget.maxActivationsPerDay', 48, 0],
+  ['budget.maxTokensPerDay', 5_000_000, 0],
+  ['budget.maxCostPerDay', 1, 0],
+  ['ui.logRetentionDays', 14, 30],
+];
+
+function migrate(s: Settings, fromVersion: number): Settings {
+  if (fromVersion < 2) {
+    for (const [path, oldV, newV] of V1_DEFAULTS) {
+      const [a, b] = path.split('.');
+      const sec = (s as any)[a];
+      if (sec && sec[b] === oldV) sec[b] = newV;
+    }
+  }
+  s.version = DEFAULT_SETTINGS.version;
+  return s;
+}
+
 /** deep merge stored settings over defaults so new fields get defaults after upgrades */
 export function mergeSettings(stored: unknown): Settings {
+  const fromVersion = typeof (stored as any)?.version === 'number' ? (stored as any).version : DEFAULT_SETTINGS.version;
   const merge = (base: any, over: any): any => {
     if (Array.isArray(base)) return Array.isArray(over) ? over : base;
     if (base && typeof base === 'object') {
@@ -390,7 +469,7 @@ export function mergeSettings(stored: unknown): Settings {
     }
     return over === undefined ? base : over;
   };
-  return merge(DEFAULT_SETTINGS, stored);
+  return migrate(merge(DEFAULT_SETTINGS, stored), fromVersion);
 }
 
 export function effectiveBaseUrl(m: ModelSettings): string {

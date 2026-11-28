@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { SectionProps } from './main';
-import { Callout, Field, InlineField, NumberInput, Segmented, Select, TextArea, TextInput, Avatar, send } from '../ui/common';
-import { DEFAULT_MODEL, OFFICIAL_BASE_URL, modelSupportsVision, type ThinkingEffort } from '../shared/settings';
+import { Callout, Field, InlineField, NumberInput, Segmented, Select, Switch, TextArea, TextInput, Avatar, send } from '../ui/common';
+import { DEFAULT_MODEL, DEFAULT_POSTING_STYLE, OFFICIAL_BASE_URL, modelSupportsVision, type ThinkingEffort } from '../shared/settings';
 import { PERSONA_TEMPLATES } from './templates';
 
 const MODELS: Array<[string, string]> = [
@@ -16,22 +16,21 @@ export function ModelSection({ s, up, toast }: SectionProps) {
   const m = s.model;
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [test, setTest] = useState<string>('');
+  const [test, setTest] = useState<{ ok: boolean; steps: Array<{ name: string; ok: boolean; detail: string; ms: number }> } | null>(null);
   const known = MODELS.some(([v]) => v === m.model);
   const vision = modelSupportsVision(m.model);
   const guardVision = modelSupportsVision(m.guardModel);
 
   const runTest = async () => {
-    setTesting(true); setTest('');
+    setTesting(true); setTest(null);
     try {
       await new Promise((r) => setTimeout(r, 400)); // let pending settings flush
       const r = await send<any>({ type: 'testApi' });
-      setTest(`✓ 连接成功（${r.model}，${r.ms}ms，图片输入正常）`);
-      toast('连接成功');
+      setTest(r);
+      toast(r.ok ? '连接成功' : '测试未通过', !r.ok);
     } catch (e) {
-      const msg = String((e as Error).message);
-      setTest(`✗ ${msg}`);
-      toast('连接失败', true);
+      setTest({ ok: false, steps: [{ name: '连接', ok: false, detail: String((e as Error).message), ms: 0 }] });
+      toast('测试失败', true);
     } finally { setTesting(false); }
   };
 
@@ -50,7 +49,16 @@ export function ModelSection({ s, up, toast }: SectionProps) {
               <button class="btn primary sm" disabled={!m.apiKey || testing} onClick={runTest}>{testing ? '测试中…' : '测试连接'}</button>
             </div>
           </Field>
-          {test && <div class={`callout ${test.startsWith('✓') ? 'info' : 'danger'}`} style={{ marginTop: '12px' }}>{test}</div>}
+          {test && (
+            <div class={`callout ${test.ok ? 'info' : 'danger'}`} style={{ marginTop: '12px' }}>
+              <div class="col" style={{ gap: '4px' }}>
+                {test.steps.map((st) => (
+                  <div><b>{st.ok ? '✓' : '✗'} {st.name}</b>{st.ms ? <span class="small muted">（{(st.ms / 1000).toFixed(1)}s）</span> : null}：{st.detail}</div>
+                ))}
+                {test.steps.length === 1 && !test.steps[0].ok && <div class="small">第一步失败时不会进行图片测试。</div>}
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
@@ -187,6 +195,16 @@ export function PersonaSection({ s, up, toast }: SectionProps) {
           <Field label="关于我" hint="让智能体了解你：称呼、作息、喜好、雷区。智能体自己了解到的会另存到记忆里。">
             <TextArea rows={4} value={p.aboutUser} onChange={(v) => up((x) => { x.persona.aboutUser = v; })} />
           </Field>
+          <Field label={<span class="row" style={{ justifyContent: 'space-between' }}><span>网上发言习惯</span>{p.postingStyle !== DEFAULT_POSTING_STYLE && <button class="btn ghost sm" onClick={() => up((x) => { x.persona.postingStyle = DEFAULT_POSTING_STYLE; })}>恢复默认</button>}</span>}
+            hint="发帖、回复、评论、聊天时怎么打字。默认是“像真人刷手机随手打字”：短、口语、不写工整长句。清空则不注入。">
+            <TextArea rows={9} value={p.postingStyle} onChange={(v) => up((x) => { x.persona.postingStyle = v; })} />
+          </Field>
+          <InlineField label="发送前自动清理" hint="去掉句末句号、“作为AI”“希望对你有帮助”之类的套话和 Markdown（搜索框等不受影响）">
+            <Switch checked={p.humanizeTyped} onChange={(v) => up((x) => { x.persona.humanizeTyped = v; })} />
+          </InlineField>
+          <InlineField label="单条最长字数" hint="超过时让智能体重写一条更短的（中文按字、英文约半字计）；0 = 不限">
+            <NumberInput value={p.maxTypedChars} min={0} max={5000} width={80} suffix="字" onChange={(v) => up((x) => { x.persona.maxTypedChars = v; })} />
+          </InlineField>
           <Field label="说话风格示例" hint="几段示例对话或文案，帮助模型模仿语气。">
             <TextArea rows={5} value={p.styleExamples} onChange={(v) => up((x) => { x.persona.styleExamples = v; })} />
           </Field>
