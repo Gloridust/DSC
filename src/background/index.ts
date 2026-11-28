@@ -9,6 +9,7 @@ import { dailyReflection } from './jobs';
 import { expireStale, resolveApproval } from './approvals';
 import { chat } from './llm';
 import { ALL_TOOLS } from './tools';
+import { blobToDataUrl } from './images';
 
 // --------------- lifecycle ---------------
 
@@ -152,17 +153,48 @@ async function handle(msg: UiRequest): Promise<unknown> {
   }
 }
 
-async function testApi() {
+/** a real, decodable test image generated at runtime (blue square with a white circle) */
+async function testImage(): Promise<string> {
+  const c = new OffscreenCanvas(128, 128);
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#4D6BFE';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(64, 64, 32, 0, Math.PI * 2);
+  ctx.fill();
+  return blobToDataUrl(await c.convertToBlob({ type: 'image/jpeg', quality: 0.9 }));
+}
+
+export interface ApiTestStep { name: string; ok: boolean; detail: string; ms: number }
+
+/** two-step check so failures are attributed correctly: (1) key + model, (2) image input */
+async function testApi(): Promise<{ ok: boolean; steps: ApiTestStep[] }> {
   const s = await loadSettings();
-  const t0 = Date.now();
-  // 1×1 white png → checks image input support
-  const px = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
-  const r = await chat(s.model, {
-    messages: [{ role: 'user', content: [{ type: 'text', text: '这是连通性测试。请只回复“OK”。' }, { type: 'image_url', image_url: { url: px, detail: 'low' } }] }],
-    thinking: 'none',
-    maxTokens: 20,
+  const steps: ApiTestStep[] = [];
+  const run = async (name: string, fn: () => Promise<string>) => {
+    const t0 = Date.now();
+    try { steps.push({ name, ok: true, detail: await fn(), ms: Date.now() - t0 }); return true; }
+    catch (e) { steps.push({ name, ok: false, detail: String((e as Error).message ?? e), ms: Date.now() - t0 }); return false; }
+  };
+  const textOk = await run('API Key 与模型', async () => {
+    const r = await chat(s.model, { messages: [{ role: 'user', content: '连通性测试，请只回复 OK。' }], thinking: 'none', maxTokens: 16 });
+    return `${r.model} 已响应`;
   });
-  return { ok: true, reply: r.content.trim(), model: r.model, ms: Date.now() - t0, usage: r.usage };
+  if (textOk) {
+    await run('图片输入', async () => {
+      const img = await testImage();
+      const r = await chat(s.model, {
+        messages: [{ role: 'user', content: [{ type: 'text', text: '这张图片的背景主要是什么颜色？只回答颜色。' }, { type: 'image_url', image_url: { url: img, detail: 'low' } }] }],
+        thinking: 'none',
+        maxTokens: 16,
+      });
+      const ans = r.content.trim();
+      if (!/蓝|blue/i.test(ans)) throw new Error(`模型没有正确识别测试图片（回答：「${ans || '空'}」），可能不支持图片输入`);
+      return `模型看到了图片（回答：「${ans}」）`;
+    });
+  }
+  return { ok: steps.every((x) => x.ok), steps };
 }
 
 void boot();

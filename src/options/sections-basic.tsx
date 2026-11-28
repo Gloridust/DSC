@@ -16,22 +16,21 @@ export function ModelSection({ s, up, toast }: SectionProps) {
   const m = s.model;
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [test, setTest] = useState<string>('');
+  const [test, setTest] = useState<{ ok: boolean; steps: Array<{ name: string; ok: boolean; detail: string; ms: number }> } | null>(null);
   const known = MODELS.some(([v]) => v === m.model);
   const vision = modelSupportsVision(m.model);
   const guardVision = modelSupportsVision(m.guardModel);
 
   const runTest = async () => {
-    setTesting(true); setTest('');
+    setTesting(true); setTest(null);
     try {
       await new Promise((r) => setTimeout(r, 400)); // let pending settings flush
       const r = await send<any>({ type: 'testApi' });
-      setTest(`✓ 连接成功（${r.model}，${r.ms}ms，图片输入正常）`);
-      toast('连接成功');
+      setTest(r);
+      toast(r.ok ? '连接成功' : '测试未通过', !r.ok);
     } catch (e) {
-      const msg = String((e as Error).message);
-      setTest(`✗ ${msg}`);
-      toast('连接失败', true);
+      setTest({ ok: false, steps: [{ name: '连接', ok: false, detail: String((e as Error).message), ms: 0 }] });
+      toast('测试失败', true);
     } finally { setTesting(false); }
   };
 
@@ -50,7 +49,16 @@ export function ModelSection({ s, up, toast }: SectionProps) {
               <button class="btn primary sm" disabled={!m.apiKey || testing} onClick={runTest}>{testing ? '测试中…' : '测试连接'}</button>
             </div>
           </Field>
-          {test && <div class={`callout ${test.startsWith('✓') ? 'info' : 'danger'}`} style={{ marginTop: '12px' }}>{test}</div>}
+          {test && (
+            <div class={`callout ${test.ok ? 'info' : 'danger'}`} style={{ marginTop: '12px' }}>
+              <div class="col" style={{ gap: '4px' }}>
+                {test.steps.map((st) => (
+                  <div><b>{st.ok ? '✓' : '✗'} {st.name}</b>{st.ms ? <span class="small muted">（{(st.ms / 1000).toFixed(1)}s）</span> : null}：{st.detail}</div>
+                ))}
+                {test.steps.length === 1 && !test.steps[0].ok && <div class="small">第一步失败时不会进行图片测试。</div>}
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
