@@ -43,6 +43,20 @@ export interface PersonaSettings {
   timezone: string;
   /** standing goals / routines in natural language, e.g. "每天发 2-3 条推文" */
   goals: string;
+  /** how the agent writes in public (posts, replies, chats). User-editable; injected as its own section. */
+  postingStyle: string;
+}
+
+export type SocialAction = 'follow' | 'reply' | 'post' | 'like';
+
+export interface RateLimit { perHour: number; perDay: number }
+
+/** 互动节奏: caps on public social actions (0 = unlimited). Enforced before the action runs. */
+export interface SocialSettings {
+  enabled: boolean;
+  limits: Record<SocialAction, RateLimit>;
+  /** minimum minutes between two actions of the same kind (0 = none) */
+  minGapMin: Record<SocialAction, number>;
 }
 
 export interface TimeRange { start: string; end: string } // "HH:MM"
@@ -226,6 +240,7 @@ export interface UiSettings {
 
 export interface Settings {
   version: number;
+  social: SocialSettings;
   onboarded: boolean;
   paused: boolean;
   model: ModelSettings;
@@ -252,6 +267,15 @@ export function modelSupportsVision(model: string): 'yes' | 'no' | 'unknown' {
   if (KNOWN_NON_VISION.includes(m)) return 'no';
   return 'unknown';
 }
+
+export const DEFAULT_POSTING_STYLE = `在网上发东西（发帖、回复、评论、私聊）时，像真人刷手机时随手打字：
+- 短。回复一般一句话，十几个字以内（英文几个词）；发帖一两句就够。
+- 不写语法工整、结构完整的长句。可以省主语、不加句号、全小写、用缩写和口头禅（如 hhh / 笑死 / 确实 / lol / tbh / ngl）。
+- 一次只说一个点。不总结、不列点、不分段、不用“首先/其次/总之/值得注意的是”。
+- 不客套、不说教、不夸人：不写“很棒的观点！”“感谢分享”“这很有启发”这类话。
+- 大多数内容看看就划走，偶尔点个赞；只有真的有话想说才回。
+- 和熟人聊天时宁可连发几条短消息，也不要一大段。
+- 表情、话题标签少用；不要每句都带 emoji。`;
 
 export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 
@@ -301,6 +325,17 @@ export const DEFAULT_SETTINGS: Settings = {
     language: '',
     timezone: '',
     goals: '',
+    postingStyle: DEFAULT_POSTING_STYLE,
+  },
+  social: {
+    enabled: true,
+    limits: {
+      follow: { perHour: 1, perDay: 3 },
+      reply: { perHour: 3, perDay: 15 },
+      post: { perHour: 2, perDay: 6 },
+      like: { perHour: 0, perDay: 0 },
+    },
+    minGapMin: { follow: 30, reply: 8, post: 30, like: 0 },
   },
   schedule: {
     enabled: true,

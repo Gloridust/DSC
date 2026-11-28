@@ -130,12 +130,22 @@ export async function isAwake(s: Settings, at = Date.now()): Promise<boolean> {
 
 // ---------------- budget ----------------
 
+export const billableTokens = (t: { promptTokens: number; cacheHitTokens: number; completionTokens: number }) =>
+  Math.max(0, t.promptTokens - t.cacheHitTokens) + t.completionTokens;
+
 export async function budgetExceeded(s: Settings): Promise<string | null> {
   const t = await getToday();
   if (s.budget.maxActivationsPerDay > 0 && t.activations >= s.budget.maxActivationsPerDay) return `今日活动次数已达上限 ${s.budget.maxActivationsPerDay}`;
-  if (s.budget.maxTokensPerDay > 0 && t.promptTokens + t.completionTokens >= s.budget.maxTokensPerDay) return '今日 token 用量已达上限';
+  // cache hits are ~50x cheaper and dominate long agent runs, so they don't count against the token budget
+  if (s.budget.maxTokensPerDay > 0 && billableTokens(t) >= s.budget.maxTokensPerDay) return '今日 token 用量已达上限';
   if (s.budget.maxCostPerDay > 0 && t.costUsd >= s.budget.maxCostPerDay) return `今日费用已达上限 $${s.budget.maxCostPerDay}`;
   return null;
+}
+
+/** epoch ms of local midnight today (agent timezone) */
+export async function dayStart(s: Settings, now = Date.now()): Promise<number> {
+  const tz = tzOf(s.persona.timezone);
+  return localToUtc(zonedParts(new Date(now), tz).ymd, 0, tz);
 }
 
 // ---------------- self wake ----------------
@@ -216,8 +226,9 @@ export async function planNextWake(s: Settings, now = Date.now()): Promise<WakeP
     if (cur && t < cur.occ.hardEnd) plan = { ...plan, at: t, reason: plan.reason + '（避开高峰）' };
   }
 
-  if (self && self.at > now - 60000 && (!plan || self.at <= plan.at || s.schedule.allowSelfSchedule)) {
-    // the agent's own decision wins (it may also choose to "nap" longer than the interval)
+  // the agent's own reminder is an *extra* wake-up: it never cancels the regular rhythm of the
+  // current block (otherwise one far-away reminder would silence the agent for hours)
+  if (self && self.at > now - 60000 && (!plan || self.at <= plan.at)) {
     plan = { at: Math.max(self.at, now + 30000), reason: self.reason || '你给自己定的提醒', kind: 'self' };
   }
   return plan;

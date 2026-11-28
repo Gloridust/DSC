@@ -175,7 +175,7 @@ export function BudgetSection({ s, up }: SectionProps) {
       <section class="section">
         <div class="card">
           <InlineField label="每天最多活动次数" hint="0 = 不限"><NumberInput value={b.maxActivationsPerDay} min={0} max={1000} onChange={(v) => up((x) => { x.budget.maxActivationsPerDay = v; })} /></InlineField>
-          <InlineField label="每天最多 tokens" hint="0 = 不限"><NumberInput value={b.maxTokensPerDay} min={0} step={100000} width={120} onChange={(v) => up((x) => { x.budget.maxTokensPerDay = v; })} /></InlineField>
+          <InlineField label="每天最多 tokens" hint="只计未命中缓存的输入与输出；0 = 不限"><NumberInput value={b.maxTokensPerDay} min={0} step={100000} width={120} onChange={(v) => up((x) => { x.budget.maxTokensPerDay = v; })} /></InlineField>
           <InlineField label="每天最多费用" hint="美元，0 = 不限"><NumberInput value={b.maxCostPerDay} min={0} step={0.1} suffix="USD" onChange={(v) => up((x) => { x.budget.maxCostPerDay = v; })} /></InlineField>
           <InlineField label="尽量避开高峰时段" hint="DeepSeek 工作日 UTC 01–04、06–10 点价格翻倍"><Switch checked={b.preferOffPeak} onChange={(v) => up((x) => { x.budget.preferOffPeak = v; })} /></InlineField>
         </div>

@@ -1,11 +1,18 @@
 import * as esbuild from 'esbuild';
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
+/**
+ * Builds into dist/ IN PLACE (never deletes the folder): Chrome derives an unpacked extension's ID
+ * from its folder path, and all agent data (memory, files, settings, logs) is keyed by that ID.
+ * Keep loading from the same dist/ and click "reload" after building — data is preserved.
+ */
 const watch = process.argv.includes('--watch');
 const outdir = 'dist';
-rmSync(outdir, { recursive: true, force: true });
 mkdirSync(outdir, { recursive: true });
 cpSync('public', outdir, { recursive: true });
+// only stale code-split chunks need cleaning; everything else is overwritten
+rmSync(join(outdir, 'chunks'), { recursive: true, force: true });
 
 const common = {
   bundle: true,
@@ -31,4 +38,6 @@ if (watch) {
   for (const b of builds) (await esbuild.context(b)).watch();
 } else {
   await Promise.all(builds.map((b) => esbuild.build(b)));
+  const files = readdirSync(outdir, { recursive: true }).filter((f) => statSync(join(outdir, f)).isFile());
+  console.log(`dist/ ready (${files.length} files). In chrome://extensions click ↻ on DSC to update — data is kept.`);
 }

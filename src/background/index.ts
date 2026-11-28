@@ -22,7 +22,14 @@ chrome.runtime.onInstalled.addListener(async (d) => {
 
 chrome.runtime.onStartup.addListener(() => void boot());
 
-async function boot() {
+let booting: Promise<void> | null = null;
+/** idempotent: onInstalled / onStartup / module load may all call it in the same worker */
+function boot(): Promise<void> {
+  booting ??= doBoot().finally(() => setTimeout(() => { booting = null; }, 5000));
+  return booting;
+}
+
+async function doBoot() {
   const st = await getState();
   if (st.status === 'active' && !isRunning()) {
     // the service worker was killed mid-activation

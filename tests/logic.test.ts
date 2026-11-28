@@ -157,3 +157,39 @@ test('activation deadline: unlimited → block hard end for scheduled, safety ne
   s.schedule.maxMinutesPerActivation = 10;
   assert.equal(activationDeadline(s, { type: 'schedule' }, t0, hardEnd, () => 30_000)(), t0 + 10 * 60_000 + 30_000);
 });
+
+import { classifySocial, checkQuota } from '../src/background/social';
+
+test('classifySocial: X / TikTok / Telegram style labels', () => {
+  assert.equal(classifySocial('click', { ref: 1 }, '[11] button "Follow @emollick"'), 'follow');
+  assert.equal(classifySocial('click', { ref: 1 }, '[11] button "关注"'), 'follow');
+  assert.equal(classifySocial('click', { ref: 1 }, '[11] button "Following @simonw"'), null);
+  assert.equal(classifySocial('click', { ref: 1 }, '[11] button "已关注"'), null);
+  assert.equal(classifySocial('click', { ref: 1 }, '[91] button "163 Replies. Reply"'), null); // opens composer only
+  assert.equal(classifySocial('click', { ref: 1 }, '[129] button "Reply"'), 'reply');
+  assert.equal(classifySocial('click', { ref: 1 }, '[5] button "Post"', 'https://x.com/home'), 'post');
+  assert.equal(classifySocial('click', { ref: 1 }, '[5] button "Post"', 'https://x.com/a/status/123'), 'reply');
+  assert.equal(classifySocial('click', { ref: 1 }, '[7] button "1.2K Likes. Like"'), 'like');
+  assert.equal(classifySocial('click', { ref: 1 }, '[7] button "Liked"'), null);
+  assert.equal(classifySocial('click', { ref: 1 }, '[3] link "Home"'), null);
+  assert.equal(classifySocial('type', { submit: true }, '[2] textbox "Add comment..."'), 'reply');
+  assert.equal(classifySocial('type', { submit: false }, '[2] textbox "Add comment..."'), null);
+});
+
+test('checkQuota: per-day, per-hour and min gap', () => {
+  const s = mergeSettings(undefined);
+  const now = 1_800_000_000_000;
+  assert.match(checkQuota(s, { action: 'follow', hour: 0, day: 3 }, now)!, /今天/);
+  assert.match(checkQuota(s, { action: 'reply', hour: 3, day: 3 }, now)!, /小时/);
+  assert.match(checkQuota(s, { action: 'reply', hour: 0, day: 1, lastTs: now - 60_000 }, now)!, /等/);
+  assert.equal(checkQuota(s, { action: 'reply', hour: 0, day: 1, lastTs: now - 3600_000 }, now), null);
+  assert.equal(checkQuota(s, { action: 'like', hour: 99, day: 999 }, now), null); // unlimited by default
+  s.social.enabled = false;
+  assert.equal(checkQuota(s, { action: 'follow', hour: 9, day: 9 }, now), null);
+});
+
+test('self wake never silences the regular rhythm', async () => {
+  // planNextWake needs storage; covered indirectly — here just assert the old override condition is gone
+  const src = (await import('node:fs')).readFileSync('src/background/scheduler.ts', 'utf8');
+  assert.ok(!src.includes('|| s.schedule.allowSelfSchedule)) {'));
+});

@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { SectionProps } from './main';
 import { Callout, Field, InlineField, NumberInput, Segmented, Select, TextArea, TextInput, Avatar, send } from '../ui/common';
-import { DEFAULT_MODEL, OFFICIAL_BASE_URL, modelSupportsVision, type ThinkingEffort } from '../shared/settings';
+import { DEFAULT_MODEL, DEFAULT_POSTING_STYLE, OFFICIAL_BASE_URL, modelSupportsVision, type ThinkingEffort } from '../shared/settings';
 import { PERSONA_TEMPLATES } from './templates';
 
 const MODELS: Array<[string, string]> = [
@@ -194,6 +194,10 @@ export function PersonaSection({ s, up, toast }: SectionProps) {
           </Field>
           <Field label="关于我" hint="让智能体了解你：称呼、作息、喜好、雷区。智能体自己了解到的会另存到记忆里。">
             <TextArea rows={4} value={p.aboutUser} onChange={(v) => up((x) => { x.persona.aboutUser = v; })} />
+          </Field>
+          <Field label={<span class="row" style={{ justifyContent: 'space-between' }}><span>网上发言习惯</span>{p.postingStyle !== DEFAULT_POSTING_STYLE && <button class="btn ghost sm" onClick={() => up((x) => { x.persona.postingStyle = DEFAULT_POSTING_STYLE; })}>恢复默认</button>}</span>}
+            hint="发帖、回复、评论、聊天时怎么打字。默认是“像真人刷手机随手打字”：短、口语、不写工整长句。清空则不注入。">
+            <TextArea rows={9} value={p.postingStyle} onChange={(v) => up((x) => { x.persona.postingStyle = v; })} />
           </Field>
           <Field label="说话风格示例" hint="几段示例对话或文案，帮助模型模仿语气。">
             <TextArea rows={5} value={p.styleExamples} onChange={(v) => up((x) => { x.persona.styleExamples = v; })} />

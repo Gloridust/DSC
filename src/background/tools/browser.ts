@@ -9,6 +9,18 @@ import { clip } from '../../shared/text';
 
 const lastShotScale = new Map<number, number>();
 
+/** describe what a click/type would hit — by ref, or by screenshot coordinates */
+export async function describeTarget(tabId: number, args: any): Promise<string> {
+  try {
+    if (typeof args?.ref === 'number') return (await dom<string>(tabId, 'describe', args.ref)) ?? '';
+    if (typeof args?.x === 'number' && typeof args?.y === 'number') {
+      const k = lastShotScale.get(tabId) ?? 1;
+      return (await dom<string>(tabId, 'elementAt', args.x / k, args.y / k)) ?? '';
+    }
+  } catch { /* page may be gone */ }
+  return '';
+}
+
 async function tab(tabId?: number): Promise<chrome.tabs.Tab> {
   if (tabId !== undefined) {
     if (!(await ws.isAgentTab(tabId))) throw new Error(`标签页 ${tabId} 不在智能体工作区中，请用 tabs_list 查看`);
@@ -342,10 +354,10 @@ export const browserTools: AgentTool[] = [
     description: '滚动页面或某个可滚动区域（ref）。amount 为屏数，默认 1。刷信息流时常用。',
     parameters: {
       type: 'object',
-      properties: { direction: { type: 'string', enum: ['down', 'up'] }, amount: { type: 'number' }, ref: refProp, tab_id: tabProp },
-      required: ['direction'],
+      properties: { direction: { type: 'string', enum: ['down', 'up'], description: '默认 down' }, amount: { type: 'number' }, ref: refProp, tab_id: tabProp },
+      required: [],
     },
-    async execute(_id, p: { direction: 'down' | 'up'; amount?: number; ref?: number; tab_id?: number }) {
+    async execute(_id, p: { direction?: 'down' | 'up'; amount?: number; ref?: number; tab_id?: number }) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
       const info = await dom<any>(t.id!, 'scrollInfo');

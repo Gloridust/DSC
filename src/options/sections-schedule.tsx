@@ -1,6 +1,8 @@
 import type { SectionProps } from './main';
 import { Callout, Chips, Field, InlineField, NumberInput, Segmented, Switch, TextArea, TextInput, Icon, send } from '../ui/common';
-import { newBlock, type Routine, type ScheduleBlock, type TitleTrigger } from '../shared/settings';
+import { newBlock, type Routine, type ScheduleBlock, type SocialAction, type TitleTrigger } from '../shared/settings';
+
+const SOCIAL_NAMES: Record<SocialAction, string> = { follow: '关注别人', reply: '回复 / 评论', post: '发帖', like: '点赞' };
 import { hmToMin } from '../shared/text';
 
 const DAY_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
@@ -179,6 +181,24 @@ export function ScheduleSection({ s, up }: SectionProps) {
           <InlineField label="我发消息时立即叫醒" hint="即使在休息时间">
             <Switch checked={sc.wakeOnUserChat} onChange={(v) => up((x) => { x.schedule.wakeOnUserChat = v; })} />
           </InlineField>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-title">互动节奏</div>
+        <div class="card">
+          <InlineField label="限制关注、回复、发帖、点赞的频率" hint="超出上限的动作会被直接拦下；智能体每次醒来也会看到今天还剩多少">
+            <Switch checked={s.social.enabled} onChange={(v) => up((x) => { x.social.enabled = v; })} />
+          </InlineField>
+          {s.social.enabled && (['follow', 'reply', 'post', 'like'] as SocialAction[]).map((a) => (
+            <InlineField label={SOCIAL_NAMES[a]} hint="每小时 / 每天最多几次，以及两次之间至少隔多久；0 = 不限">
+              <span class="row" style={{ flexWrap: 'nowrap' }}>
+                <NumberInput value={s.social.limits[a].perHour} min={0} max={200} width={60} suffix="/时" onChange={(v) => up((x) => { x.social.limits[a].perHour = v; })} />
+                <NumberInput value={s.social.limits[a].perDay} min={0} max={2000} width={66} suffix="/天" onChange={(v) => up((x) => { x.social.limits[a].perDay = v; })} />
+                <NumberInput value={s.social.minGapMin[a]} min={0} max={1440} width={60} suffix="分钟间隔" onChange={(v) => up((x) => { x.social.minGapMin[a] = v; })} />
+              </span>
+            </InlineField>
+          ))}
         </div>
       </section>
 
