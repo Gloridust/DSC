@@ -32,6 +32,10 @@ export interface LoopConfig {
   beforeToolCall?: (call: ToolCall, tool: AgentTool, args: any, messages: LlmMessage[]) => Promise<{ block?: string } | void>;
   afterToolCall?: (call: ToolCall, tool: AgentTool, args: any, result: ToolResultContent) => Promise<ToolResultContent>;
   drainSteering?: () => LlmMessage[];
+  /** human pacing between steps; receives this step's tool results; resolves early on abort */
+  pace?: (results: ToolResultContent[], signal: AbortSignal, hasSteering: () => boolean) => Promise<void>;
+  /** peek (without draining) whether user messages are waiting */
+  hasSteering?: () => boolean;
   /** returns a replacement transcript when compaction is needed */
   compact?: (messages: LlmMessage[], signal: AbortSignal) => Promise<LlmMessage[] | null>;
   onEvent?: (e: LoopEvent) => void | Promise<void>;
@@ -180,6 +184,7 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
 
     let terminate = false;
     let summary: string | undefined;
+    const batch: ToolResultContent[] = [];
     for (const call of res.toolCalls) {
       const tool = byName.get(call.function.name);
       const started = Date.now();
@@ -227,13 +232,43 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
           }
         }
       }
+      batch.push(result);
       if (result.terminate) { terminate = true; summary = (result.details as any)?.summary ?? summary; }
       messages.push({ role: 'tool', tool_call_id: call.id, content: result.content.length === 1 && result.content[0].type === 'text' ? result.content[0].text : result.content });
       await emit({ type: 'tool_end', call, tool, args, result, durationMs: Date.now() - started });
       if (signal.aborted) return { reason: 'aborted', steps };
     }
     if (terminate) return { reason: 'terminated', steps, summary };
+    // act like a person: pause before the next decision (skipped when the user is waiting)
+    if (cfg.pace) await cfg.pace(batch, signal, () => cfg.hasSteering?.() ?? false);
+    if (signal.aborted) return { reason: 'aborted', steps };
     const steer = cfg.drainSteering?.() ?? [];
     if (steer.length) messages.push(...steer);
+  }
+}
+
+/**
+ * Human-like pause between steps: base random delay plus reading time for fresh page text
+ * (~30 chars/s, capped at 2× the max delay). Returns early on abort or when the user is waiting.
+ */
+export function paceDelayMs(results: ToolResultContent[], minSec: number, maxSec: number, reading: boolean, rand = Math.random()): number {
+  const lo = Math.max(0, minSec), hi = Math.max(lo, maxSec);
+  let ms = (lo + rand * (hi - lo)) * 1000;
+  if (reading) {
+    let chars = 0;
+    for (const r of results) {
+      if (!r.untrusted || r.isError) continue;
+      for (const p of r.content) if (p.type === 'text') chars += p.text.replace(/<\/?untrusted_content[^>]*>|\[\d+\][^\n]*\n?/g, '').replace(/\s+/g, '').length;
+    }
+    ms += Math.min((chars / 30) * 1000, hi * 2 * 1000);
+  }
+  return Math.round(ms);
+}
+
+export async function sleepInterruptible(ms: number, signal: AbortSignal, interrupt: () => boolean): Promise<void> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (signal.aborted || interrupt()) return;
+    await new Promise((r) => setTimeout(r, Math.min(500, end - Date.now())));
   }
 }

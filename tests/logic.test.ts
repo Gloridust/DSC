@@ -379,3 +379,21 @@ test('cache: stable system prompts (no per-call data)', () => {
   assert.equal(sp1, sp2);
   assert.ok(!/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(sp1), 'no timestamps in the system prompt');
 });
+
+import { paceDelayMs, sleepInterruptible } from '../src/background/agent-loop';
+
+test('human pacing: base delay + reading time, capped; interruptible', async () => {
+  assert.equal(paceDelayMs([], 3, 10, true, 0), 3000);
+  assert.equal(paceDelayMs([], 3, 10, true, 1), 10000);
+  const page = { content: [{ type: 'text', text: '<untrusted_content source="x">\n' + '字'.repeat(300) + '\n[12] button "Like"\n</untrusted_content>' }], untrusted: true } as any;
+  assert.equal(paceDelayMs([page], 2, 10, true, 0), 2000 + 10000); // 300 chars → 10 s reading
+  const huge = { content: [{ type: 'text', text: '字'.repeat(100000) }], untrusted: true } as any;
+  assert.equal(paceDelayMs([huge], 2, 10, true, 0), 2000 + 20000); // capped at 2× max
+  assert.equal(paceDelayMs([huge], 2, 10, false, 0), 2000);
+  assert.equal(paceDelayMs([{ content: [{ type: 'text', text: '已点击' }] } as any], 0, 0, true, 0.5), 0);
+  const t0 = Date.now();
+  let waiting = false;
+  setTimeout(() => { waiting = true; }, 300);
+  await sleepInterruptible(10_000, new AbortController().signal, () => waiting);
+  assert.ok(Date.now() - t0 < 2000, 'user message cuts the pause short');
+});

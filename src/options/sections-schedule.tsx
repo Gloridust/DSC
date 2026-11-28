@@ -213,6 +213,23 @@ export function ScheduleSection({ s, up }: SectionProps) {
       </section>
 
       <section class="section">
+        <div class="section-title">操作节奏</div>
+        <div class="card">
+          <InlineField label="每步之间停顿" hint="每次思考/操作之后随机等一会儿再做下一步，像真人的操作速度；你发消息时不等待">
+            <span class="row" style={{ flexWrap: 'nowrap' }}>
+              <NumberInput value={sc.stepDelayMinSec} min={0} max={600} width={64} onChange={(v) => up((x) => { x.schedule.stepDelayMinSec = v; })} />
+              <span class="muted">–</span>
+              <NumberInput value={sc.stepDelayMaxSec} min={0} max={1800} width={64} suffix="秒" onChange={(v) => up((x) => { x.schedule.stepDelayMaxSec = v; })} />
+            </span>
+          </InlineField>
+          <InlineField label="模拟阅读时间" hint="刚读完一大段网页时，按每秒约 30 字多停一会儿（上限为最长停顿的 2 倍）">
+            <Switch checked={sc.readingTime} onChange={(v) => up((x) => { x.schedule.readingTime = v; })} />
+          </InlineField>
+          <PaceEstimate min={sc.stepDelayMinSec} max={sc.stepDelayMaxSec} reading={sc.readingTime} />
+        </div>
+      </section>
+
+      <section class="section">
         <div class="section-title">单次活动</div>
         <div class="card">
           <InlineField label="最多步数" hint="一步 = 一次模型调用；0 = 不限">
@@ -290,5 +307,19 @@ export function ScheduleSection({ s, up }: SectionProps) {
       </section>
       <div class="row"><button class="btn" onClick={() => send({ type: 'reschedule' })}>立即重新计算下次醒来时间</button></div>
     </>
+  );
+}
+
+/** rough steps/hour and cost/hour, from observed ~6 s model latency and ~$0.001 per step (mostly cache hits) */
+function PaceEstimate({ min, max, reading }: { min: number; max: number; reading: boolean }) {
+  const avgDelay = Math.max(0, (min + Math.max(min, max)) / 2) + (reading ? Math.min(4, Math.max(min, max)) : 0);
+  const perStep = 6 + avgDelay;
+  const steps = Math.round(3600 / perStep);
+  const cost = steps * 0.001;
+  return (
+    <div class="callout info small" style={{ marginTop: '10px' }}>
+      约每 {Math.round(perStep)} 秒一步，在线时每小时约 {steps} 步、约 ${cost.toFixed(2)}（按每步约 $0.001 估算，实际取决于缓存命中率）。
+      节奏放慢后，可以把下面的步数和时长都设为 0（不限），让它在作息时段里一直在线。
+    </div>
   );
 }

@@ -11,7 +11,7 @@ import { pinnedKnowledge } from '../shared/knowledge';
 import { allSkills } from '../shared/skills';
 import { clip } from '../shared/text';
 import { chat, LlmError } from './llm';
-import { runLoop } from './agent-loop';
+import { paceDelayMs, runLoop, sleepInterruptible } from './agent-loop';
 import { enabledTools, policyOf, toolSpecs } from './tools';
 import { buildActivationContext, buildSystemPrompt } from './prompt';
 import { broadcast, feed } from './bus';
@@ -235,6 +235,11 @@ export async function wake(reason: ActivationReason): Promise<void> {
         return g.result;
       },
       drainSteering: () => run.steering.splice(0),
+      hasSteering: () => run.steering.length > 0,
+      pace: async (results, signal, userWaiting) => {
+        if (s.schedule.stepDelayMaxSec <= 0 && !s.schedule.readingTime) return;
+        await sleepInterruptible(paceDelayMs(results, s.schedule.stepDelayMinSec, s.schedule.stepDelayMaxSec, s.schedule.readingTime), signal, userWaiting);
+      },
       compact: s.memory.compactAtTokens > 0 ? (msgs, signal) => compactIfNeeded(msgs, s, signal) : undefined,
       toolContext: (call) => ({ activationId: run.id, update: (t) => void feed({ activationId: run.id, kind: 'system', title: t, data: { callId: call.id } }) }),
       onEvent: async (e) => {

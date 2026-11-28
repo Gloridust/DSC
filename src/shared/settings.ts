@@ -162,6 +162,11 @@ export interface ScheduleSettings {
   routinesIgnoreSleep: boolean;
   routines: Routine[];
   triggers: TitleTrigger[];
+  /** human pacing: random pause (seconds) between two LLM calls within an activation */
+  stepDelayMinSec: number;
+  stepDelayMaxSec: number;
+  /** add reading time proportional to the page text just read (~30 chars/s), capped */
+  readingTime: boolean;
   /** max agent steps (LLM calls) per activation; 0 = unlimited */
   maxStepsPerActivation: number;
   /** wall-clock limit per activation in minutes; 0 = unlimited (bounded by the block's hard end) */
@@ -418,6 +423,9 @@ export const DEFAULT_SETTINGS: Settings = {
     routinesIgnoreSleep: true,
     routines: [],
     triggers: [],
+    stepDelayMinSec: 3,
+    stepDelayMaxSec: 10,
+    readingTime: true,
     maxStepsPerActivation: 0,
     maxMinutesPerActivation: 0,
     tabPolicy: 'keep',
