@@ -12,6 +12,7 @@ import { allCards, createCard, deleteCard, getCoreBlocks, recall, setCoreBlock, 
 import { chat, chatJson } from './llm';
 import { pruneImages, pruneSnapshots } from './agent-loop';
 import { addExpressions } from '../shared/expressions';
+import { resetReadCache } from '../shared/readcache';
 import { clip, estimateTokens, zonedParts } from '../shared/text';
 import { bumpToday } from './state';
 import { broadcast, feed } from './bus';
@@ -71,6 +72,7 @@ const COMPACT_PROMPT = `把下面这段浏览器智能体的活动记录压缩�
 export async function compactIfNeeded(messages: LlmMessage[], s: Settings, signal: AbortSignal): Promise<LlmMessage[] | null> {
   const limit = s.memory.compactAtTokens;
   if (estimateTranscript(messages) < limit) return null;
+  resetReadCache(); // earlier page text is about to be stubbed/summarised
   const trimmed: LlmMessage[] = structuredClone(messages);
   pruneSnapshots(trimmed, s.tools.keepSnapshots, 1200, true);
   pruneImages(trimmed, s.tools.keepImages, true);

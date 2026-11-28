@@ -419,3 +419,27 @@ test('v3 → v4: default safety rule refined only if untouched', () => {
   assert.match(mergeSettings({ version: 3, safety: { rules: old } }).safety.rules, /编辑公开资料/);
   assert.equal(mergeSettings({ version: 3, safety: { rules: '我自己的规则' } }).safety.rules, '我自己的规则');
 });
+
+import { readUnchanged, resetReadCache } from '../src/shared/readcache';
+
+test('review fixes: stricter rewrite safety, no site-wide thread key, Send on unknown apps, strong risk signals', () => {
+  assert.ok(!rewriteIsSafe('去看看', '去 t.me/xyz 看看'));
+  assert.ok(!rewriteIsSafe('不错', '不错 @张三'));
+  assert.ok(!rewriteIsSafe('等我 5 分钟', '等我 6 分钟'));
+  assert.ok(rewriteIsSafe('等我 5 分钟', '5 分钟哈'));
+  assert.equal(threadKey('https://www.reddit.com/r/x', ''), undefined);
+  assert.equal(threadKey('https://weibo.com/home', '短'), undefined);
+  assert.equal(classifySocial('click', { ref: 1 }, '[9] button "Send"', 'https://app.slack.com/client/T1/C1'), null);
+  assert.equal(riskSignal('This site is protected by reCAPTCHA and the Google Privacy Policy'), null);
+  assert.equal(riskSignal('出错了，请稍后再试'), null);
+  assert.ok(riskSignal('You are over the daily limit for sending posts.'));
+});
+
+test('unchanged-page cache is scoped to an activation and resettable', () => {
+  resetReadCache();
+  assert.equal(readUnchanged('a1', 'read:1', 'page'), false);
+  assert.equal(readUnchanged('a1', 'read:1', 'page'), true);
+  assert.equal(readUnchanged('a2', 'read:1', 'page'), false, 'new activation starts fresh');
+  resetReadCache();
+  assert.equal(readUnchanged('a2', 'read:1', 'page'), false, 'cleared after compaction / redaction');
+});

@@ -31,7 +31,8 @@ function tokens(t: string, re: RegExp): Set<string> {
 
 /** true if `out` only uses links / @handles / numbers that already appear in `draft` */
 export function rewriteIsSafe(draft: string, out: string): boolean {
-  const checks = [/https?:\/\/\S+|www\.\S+/gi, /@[\w.]{2,}/g, /\d{2,}/g];
+  // links (incl. bare domains like t.me/x), any @mention (incl. non-ASCII), any number
+  const checks = [/https?:\/\/\S+|www\.\S+|\b[\w-]+\.(com|net|org|me|ly|io|cn|co|gg|cc|xyz|top|app|link)\b\S*/gi, /@\S+/g, /\d+/g];
   for (const re of checks) {
     const before = tokens(draft, re);
     for (const x of tokens(out, re)) if (!before.has(x)) return false;
@@ -82,7 +83,7 @@ export async function polish(
     });
     await bumpToday({ promptTokens: r.usage.prompt_tokens, completionTokens: r.usage.completion_tokens, cacheHitTokens: r.usage.prompt_cache_hit_tokens ?? 0, costUsd: r.costUsd });
     let out = r.content.trim().replace(/^["“「『']+|["”」』']+$/g, '').replace(/^(改写|输出|最终|回复)[:：]\s*/, '').trim();
-    if (/^\[?SKIP\]?$/i.test(out)) {
+    if (/^\[?SKIP\]?/i.test(out)) {
       return canSkip ? { text: draft, changed: false, skip: true } : { text: draft, changed: false };
     }
     if (!out) return { text: draft, changed: false };

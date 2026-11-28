@@ -80,7 +80,7 @@ export interface GuardOutcome {
 }
 
 export async function screenResult(tool: AgentTool, args: unknown, result: ToolResultContent, s: Settings, signal: AbortSignal, source: string): Promise<GuardOutcome> {
-  if (!result.untrusted || result.isError) return { result, flagged: false, costUsd: 0 };
+  if (!result.untrusted) return { result, flagged: false, costUsd: 0 };
   const txt = textOf(result.content);
   const images = result.content.filter((p) => p.type === 'image_url');
   const h = s.safety.heuristics ? heuristicScore(txt) : { score: 0, hits: [] };

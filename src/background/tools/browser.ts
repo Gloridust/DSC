@@ -6,29 +6,14 @@ import * as ws from '../workspace';
 import { normalizeImage } from '../images';
 import { dialogMessage, dom, domainBlocked, fail, sleep, text, withImage } from './common';
 import { clip } from '../../shared/text';
+import { readUnchanged } from '../../shared/readcache';
 import { humanizeText, isVerbatimField, splitBubbles, visualLength } from '../../shared/humanize';
 import { polish } from '../replyer';
 import { mostSimilar, ownPosts, recordOwnPost, sceneOf } from '../social';
-import type { SocialAction } from '../../shared/settings';
+import type { Settings, SocialAction } from '../../shared/settings';
 
 const lastShotScale = new Map<number, number>();
 
-/**
- * Last text returned per tab+tool. Re-reading an unchanged page returns a one-liner instead of the
- * whole dump again: saves tokens without rewriting history (keeps the prefix cache intact).
- */
-const lastRead = new Map<string, { hash: number; at: number }>();
-function textHash(t: string): number {
-  let h = 0;
-  for (let i = 0; i < t.length; i++) h = (Math.imul(31, h) + t.charCodeAt(i)) | 0;
-  return h;
-}
-function unchanged(key: string, body: string): boolean {
-  const h = textHash(body);
-  const prev = lastRead.get(key);
-  lastRead.set(key, { hash: h, at: Date.now() });
-  return !!prev && prev.hash === h && Date.now() - prev.at < 30 * 60_000;
-}
 
 /** describe what a click/type would hit — by ref, or by screenshot coordinates */
 export async function describeTarget(tabId: number, args: any): Promise<string> {
@@ -85,6 +70,43 @@ async function pointForRef(tabId: number, ref: number) {
   const loc2 = await dom<any>(tabId, 'locate', ref);
   const r = (loc2?.ok ? loc2 : loc).rect;
   return { x: r.x + r.w / 2, y: r.y + Math.min(r.h / 2, 20), editable: loc.editable as boolean, tag: loc.tag as string };
+}
+
+export interface PreparedType { text: string; note: string; scene: SocialAction | 'other'; publicText: boolean; skip?: string; error?: string }
+
+/**
+ * Everything that may change what gets typed — replyer rewrite, cleanup, length cap, repeat check —
+ * happens here, *before* the safety review / user approval, so they judge the exact final text.
+ * Only posts, replies, comments and chat messages are touched; other fields are typed verbatim.
+ */
+export async function prepareTyped(s: Settings, t: chrome.tabs.Tab, p: { text: string }, target: string, signal: AbortSignal): Promise<PreparedType> {
+  const scene = isVerbatimField(target) ? null : sceneOf(t.url ?? '', target);
+  if (!scene) return { text: p.text, note: '', scene: 'other', publicText: false };
+  let txt = p.text;
+  let note = '';
+  if (s.persona.replyer) {
+    const area = (target.match(/\(所在区域: (.*)\)$/) ?? [])[1] ?? '';
+    const host = (() => { try { return new URL(t.url ?? '').hostname.replace(/^www\./, ''); } catch { return ''; } })();
+    const r = await polish(s, txt, { kind: scene, area, host, signal });
+    if (r.skip) return { text: txt, note, scene, publicText: false, skip: '回复器判断这条不太值得回（没什么具体可说，或对方并不是在跟你说话），这次就不回了，看看别的吧。没有输入任何内容。' };
+    if (r.changed) { note += `（回复器改写为：「${clip(r.text, 80)}」）`; txt = r.text; }
+    else if (r.note) note += `（${r.note}）`;
+  }
+  const max = s.persona.maxTypedChars;
+  if (max > 0 && visualLength(txt) > max) {
+    return { text: txt, note, scene, publicText: false, error: `太长了（约 ${visualLength(txt)} 字，上限 ${max}）。真人在网上不会打这么长，重新写一句更短更随意的（不要只是截断）。` };
+  }
+  if (s.persona.humanizeTyped) {
+    const h = humanizeText(txt);
+    if (h !== txt) { note += '（已自动去掉句末句号/套话）'; txt = h; }
+  }
+  if (scene !== 'chat' && visualLength(txt) >= 8) {
+    const sim = mostSimilar(txt, (await ownPosts()).filter((x) => x.scene !== 'chat').slice(-15));
+    if (sim.score > 0.5 && sim.post) {
+      return { text: txt, note, scene, publicText: false, error: `这句和你之前发过的太像了（${Math.round(sim.score * 100)}% 相似）：「${clip(sim.post.text, 80)}」。换个角度或换个说法，或者干脆不发。` };
+    }
+  }
+  return { text: txt, note, scene, publicText: true };
 }
 
 const refProp = { type: 'integer', description: '元素编号（来自 read_page / find 输出中的 [n]）' };
@@ -193,13 +215,13 @@ export const browserTools: AgentTool[] = [
       },
       required: [],
     },
-    async execute(_id, p: { mode?: 'full' | 'interactive'; whole_page?: boolean; root_ref?: number; tab_id?: number }) {
+    async execute(_id, p: { mode?: 'full' | 'interactive'; whole_page?: boolean; root_ref?: number; tab_id?: number }, ctx) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
       const snap = await dom<any>(t.id!, 'snapshot', { mode: p.mode ?? 'full', viewportOnly: !p.whole_page, rootRef: p.root_ref, maxChars: 10000 });
       if (!snap) return fail('无法读取该页面（可能是受限页面）');
-      if (unchanged(`read:${t.id}:${p.mode ?? 'full'}:${p.whole_page ? 1 : 0}:${p.root_ref ?? ''}`, snap.url + snap.text)) {
-        return text(`[tab ${t.id}] ${snap.title}\n页面内容和你上次读取时完全一样，没有变化（元素编号仍然有效）。要看画面可以 screenshot，想看更多就 scroll。`);
+      if (readUnchanged(ctx.activationId, `read:${t.id}:${p.mode ?? 'full'}:${p.whole_page ? 1 : 0}:${p.root_ref ?? ''}`, `${snap.docId}|${snap.url}|${snap.text}`)) {
+        return text(`[tab ${t.id}] ${snap.title}\n页面内容和你上次读取时完全一样，没有变化（元素编号仍然有效）。要看画面可以 screenshot，想看更多就 scroll。`, { untrusted: true });
       }
       const sc = snap.scroll;
       const pos = sc.maxY > 0 ? `滚动位置 ${sc.y}/${sc.maxY}px（${Math.round((sc.y / Math.max(1, sc.maxY)) * 100)}%）` : '页面无需滚动';
@@ -213,11 +235,11 @@ export const browserTools: AgentTool[] = [
     risk: 'read',
     description: '提取当前页面的正文纯文本（适合阅读文章）。',
     parameters: { type: 'object', properties: { max_chars: { type: 'integer' }, tab_id: tabProp }, required: [] },
-    async execute(_id, p: { max_chars?: number; tab_id?: number }) {
+    async execute(_id, p: { max_chars?: number; tab_id?: number }, ctx) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
       const r = await dom<any>(t.id!, 'pageText', Math.min(p.max_chars ?? 15000, 40000));
-      if (unchanged(`text:${t.id}`, r.url + r.text)) return text(`${r.title}\n正文和你上次提取时完全一样，没有变化。`);
+      if (readUnchanged(ctx.activationId, `text:${t.id}`, `${r.docId}|${r.url}|${r.text}`)) return text(`${r.title}\n正文和你上次提取时完全一样，没有变化。`, { untrusted: true });
       return text(`${r.title}\n${r.url}\n---\n${r.text}`, { untrusted: true });
     },
   },
@@ -339,48 +361,23 @@ export const browserTools: AgentTool[] = [
         text: { type: 'string' },
         clear: { type: 'boolean' },
         submit: { type: 'boolean' },
+        replying: { type: 'boolean', description: '在私聊里回复对方刚发来的消息时设为 true（不算主动找人）' },
         tab_id: tabProp,
       },
       required: ['text'],
     },
     summarize: (p) => `${p.submit ? '输入并发送' : '输入'}「${clip(String(p.text ?? ''), 80)}」${p.ref ? ` 到 [${p.ref}]` : ''}`,
-    async execute(_id, p: { ref?: number; text: string; clear?: boolean; submit?: boolean; tab_id?: number }, ctx) {
+    async execute(_id, p: { ref?: number; text: string; clear?: boolean; submit?: boolean; replying?: boolean; tab_id?: number }, ctx) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
-      // public text (posts / replies / chats) gets the human-style treatment; search boxes etc. stay verbatim
       const s = await loadSettings();
-      const target = await describeTarget(t.id!, p);
-      let note = '';
-      let scene: SocialAction | 'other' = 'other';
-      let publicText = false;
-      if (!isVerbatimField(target)) {
-        if (s.persona.replyer) {
-          const area = (target.match(/\(所在区域: (.*)\)$/) ?? [])[1] ?? '';
-          const host = (() => { try { return new URL(t.url ?? '').hostname.replace(/^www\./, ''); } catch { return ''; } })();
-          const r = await polish(s, p.text, { kind: sceneOf(t.url ?? '', target), area, host, signal: ctx.signal });
-          if (r.skip) return text('回复器判断这条不太值得回（没什么具体可说，或对方并不是在跟你说话），这次就不回了，看看别的吧。没有输入任何内容。');
-          if (r.changed) { note += `（回复器改写为：「${clip(r.text, 80)}」）`; p = { ...p, text: r.text }; }
-          else if (r.note) note += `（${r.note}）`;
-        }
-        const max = s.persona.maxTypedChars;
-        if (max > 0 && visualLength(p.text) > max) {
-          return fail(`太长了（约 ${visualLength(p.text)} 字，上限 ${max}）。真人在网上不会打这么长，重新写一句更短更随意的（不要只是截断）。`);
-        }
-        if (s.persona.humanizeTyped) {
-          const h = humanizeText(p.text);
-          if (h !== p.text) { note += `（已自动去掉句末句号/套话）`; p = { ...p, text: h }; }
-        }
-        // don't repeat yourself in public
-        scene = sceneOf(t.url ?? '', target) ?? 'other';
-        if (scene !== 'chat' && visualLength(p.text) >= 8) {
-          const recent = (await ownPosts()).filter((x) => x.scene !== 'chat').slice(-15);
-          const sim = mostSimilar(p.text, recent);
-          if (sim.score > 0.5 && sim.post) {
-            return fail(`这句和你之前发过的太像了（${Math.round(sim.score * 100)}% 相似）：「${clip(sim.post.text, 80)}」。换个角度或换个说法，或者干脆不发。`);
-          }
-        }
-        publicText = true;
-      }
+      // normally prepared in the runtime gate (so review/approval sees the final text); fall back here
+      const prep: PreparedType = (p as any).__prepared ?? await prepareTyped(s, t, p, await describeTarget(t.id!, p), ctx.signal);
+      if (prep.skip) return text(prep.skip, { details: { soft: true } });
+      if (prep.error) return fail(prep.error, { details: { soft: true } });
+      p = { ...p, text: prep.text };
+      let note = prep.note;
+      const scene = prep.scene;
       if (p.ref) {
         const pt = await pointForRef(t.id!, p.ref);
         await cdp.click(t.id!, pt.x, pt.y);
@@ -402,8 +399,12 @@ export const browserTools: AgentTool[] = [
         await cdp.typeText(t.id!, p.text);
         if (p.submit) { await sleep(250); await cdp.pressKey(t.id!, 'Enter'); }
       }
-      if (publicText) await recordOwnPost({ ts: Date.now(), scene, url: t.url ?? '', text: p.text });
-      return afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}${note}`);
+      // only what was actually sent counts as "posted"; typed-but-not-sent text is handed to the runtime,
+      // which records it when a Post/Reply click succeeds
+      const typed = prep.publicText ? { ts: Date.now(), scene, url: t.url ?? '', text: p.text } : undefined;
+      if (typed && p.submit) await recordOwnPost(typed);
+      const r = await afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}${note}`);
+      return { ...r, details: { ...(r.details as object), typed: typed && !p.submit ? typed : undefined } };
     },
   },
   {

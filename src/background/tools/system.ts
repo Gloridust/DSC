@@ -15,7 +15,14 @@ export const systemTools: AgentTool[] = [
     risk: 'read',
     description:
       '通过扩展侧边栏的聊天窗口直接给用户发消息（用户会收到通知）。如果你们约定在某个网站（如 Telegram）上聊天，应当去那个网站发送，而不是用这个工具。可多次调用来分条发送。',
-    parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string' },
+        urgent: { type: 'boolean', description: '需要用户处理的事（登录、验证码、付款页、出错）设为 true，不受“主动找用户”的频率限制' },
+      },
+      required: ['text'],
+    },
     summarize: (p) => `发消息：${String(p.text ?? '').slice(0, 60)}`,
     async execute(_id, p: { text: string }) {
       if (!p.text?.trim()) return fail('消息为空');

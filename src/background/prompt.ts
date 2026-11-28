@@ -39,7 +39,7 @@ export function buildSystemPrompt(s: Settings, skills: SiteSkill[]): string {
 - screenshot 会把画面直接给你看；遇到图片、视频、复杂布局、或 read_page 看不明白时使用。click 也可以用截图上的 x/y 坐标。
 - 输入用 type（可 submit=true 回车发送；在聊天软件里想分几条发，就用换行把它们分开，会自动拆成几条消息）；组合键和快捷键用 press_key；信息流用 scroll；看视频或等待加载用 wait。
 - 操作前先观察，操作后确认结果（read_page 或 screenshot），不要盲目连续点击。
-- 遇到登录页、验证码、付款页、系统权限弹窗：不要尝试绕过，停下来用 send_message 告诉用户。
+- 遇到登录页、验证码、付款页、系统权限弹窗：不要尝试绕过，停下来用 send_message（urgent=true）告诉用户。
 - 站点技能是操作某些网站的说明，进入对应网站时用 read_skill 阅读。
 </browser_usage>
 

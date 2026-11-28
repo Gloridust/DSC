@@ -21,8 +21,9 @@ import * as cdp from './cdp';
 import { looksHarmless, reviewAction, screenResult } from './guard';
 import { requestApproval, pendingApprovals } from './approvals';
 import { activationDeadline, budgetExceeded, dayStart, isAwake, reschedule, scheduleNote } from './scheduler';
-import { initiativeBlock, initiativeLog, recordInitiative, checkQuota, classifySocial, firstHandle, interactions, nextTopics, ownPosts, platformCooldownUntil, quotaSummary, recordInteraction, recordSocial, repeatReason, riskSignal, setPlatformCooldown, SOCIAL_LABEL, socialUsage, threadKey } from './social';
-import { describeTarget } from './tools/browser';
+import { recordOwnPost, type OwnPost, initiativeBlock, initiativeLog, recordInitiative, checkQuota, classifySocial, firstHandle, interactions, nextTopics, ownPosts, platformCooldownUntil, quotaSummary, recordInteraction, recordSocial, repeatReason, riskSignal, setPlatformCooldown, SOCIAL_LABEL, socialUsage, threadKey } from './social';
+import { describeTarget, prepareTyped } from './tools/browser';
+import { resetReadCache } from '../shared/readcache';
 import { compactIfNeeded, consolidateActivation, learnExpressions, recentActivity } from './jobs';
 import { dialogMessage, dom } from './tools/common';
 import { thumbnail } from './images';
@@ -41,6 +42,8 @@ interface Running {
   /** woke up on its own with nobody waiting → any message to the user starts a conversation */
   proactive: boolean;
   initiativeUsed: boolean;
+  /** public text typed but not yet sent (recorded as an own post when a Post/Reply click succeeds) */
+  lastTyped?: OwnPost;
   pendingInitiative?: string;
 }
 
@@ -70,6 +73,7 @@ export async function onUserChat(text: string) {
   await dbPut(STORES.chat, msg);
   broadcast({ type: 'chat', message: msg });
   if (running) {
+    running.proactive = false; // the user is here now — answering is never "starting a conversation"
     running.steering.push({ role: 'user', content: `[用户在侧边栏对你说]\n${text}` });
     running.consumedChatIds.push(msg.id);
     await feed({ activationId: running.id, kind: 'system', title: '用户消息已转达给正在活动的智能体' });
@@ -163,7 +167,7 @@ export async function wake(reason: ActivationReason): Promise<void> {
     let pace = quotaSummary(s, await socialUsage(await dayStart(s)));
     if (run.proactive) {
       const why = initiativeBlock(s, await initiativeLog());
-      const tier = INITIATIVE_TIERS[s.social.initiative];
+      const tier = INITIATIVE_TIERS[s.social.initiative] ?? INITIATIVE_TIERS.occasional;
       pace += `${pace ? '\n' : ''}主动找用户聊天：${why ? `现在不行——${why}` : `可以，但不是必须（${tier.label}）`}。对方没回很正常，不要追问、不要抱怨。`;
     }
     const recentOwn = (await ownPosts()).filter((x) => x.scene !== 'chat').slice(-8);
@@ -192,13 +196,18 @@ export async function wake(reason: ActivationReason): Promise<void> {
       beforeToolCall: (call, tool, args, msgs) => gate(s, run, call, tool, args, msgs),
       afterToolCall: async (call, tool, args, result) => {
         await bumpToday({ toolCalls: 1 });
+        if (tool.name === 'type' && !result.isError) {
+          const typed = (result.details as any)?.typed as OwnPost | undefined;
+          if (typed) run.lastTyped = typed;
+        }
         // native dialogs: report auto-handled ones and any that is still open
         const dtab = await ws.peekCurrentTab().catch(() => undefined);
         if (dtab?.id !== undefined) {
           const notes = cdp.takeDialogNotes(dtab.id);
           const open = cdp.pendingDialog(dtab.id);
           if (notes.length || open) {
-            result = { ...result, content: [...result.content, { type: 'text', text: [...notes, open ? dialogMessage(open) : ''].filter(Boolean).join('\n') }], untrusted: result.untrusted || !!open };
+            // dialog text is written by the page → untrusted (gets wrapped + screened below)
+            result = { ...result, content: [...result.content, { type: 'text', text: [...notes, open ? dialogMessage(open) : ''].filter(Boolean).join('\n') }], untrusted: true };
             await feed({ activationId: run.id, kind: 'system', title: open ? `页面弹窗：${open.message || open.type}` : notes.join('；') });
           }
         }
@@ -212,6 +221,10 @@ export async function wake(reason: ActivationReason): Promise<void> {
           if (!result.isError) {
             await recordSocial(social.action);
             if (social.key) await recordInteraction({ key: social.key, user: social.user, ts: Date.now() });
+            if (tool.name === 'click' && (social.action === 'reply' || social.action === 'post') && run.lastTyped) {
+              await recordOwnPost({ ...run.lastTyped, ts: Date.now() });
+              run.lastTyped = undefined;
+            }
           }
         }
         // platform risk signals (rate limit / captcha) → stop interacting on that site for a while
@@ -225,8 +238,11 @@ export async function wake(reason: ActivationReason): Promise<void> {
           }
         }
         const tab = await ws.peekCurrentTab().catch(() => undefined);
+        // errors can carry page text too (e.g. "页面上弹出了…「alert text」") → treat as untrusted
+        if (result.isError && /页面上弹出了浏览器原生的/.test(result.content.map((c: any) => c.text ?? '').join(''))) result = { ...result, untrusted: true };
         const g = await screenResult(tool, args, result, s, run.ctrl.signal, tab?.url ?? 'unknown');
         if (g.flagged) {
+          resetReadCache(); // the agent saw a redacted copy; never answer "unchanged" against it
           await feed({ activationId: run.id, kind: 'guard', level: 'danger', title: `拦截到疑似提示词注入（${tool.label}）`, body: `${g.note ?? ''}\n来源: ${tab?.url ?? ''}` });
           if (g.pause) { run.stopReason = '检测到提示词注入，已按设置暂停'; setTimeout(() => run.ctrl.abort(), 0); }
         } else if (g.note) {
@@ -329,8 +345,9 @@ async function gate(s: Settings, run: Running, call: ToolCall, tool: AgentTool, 
     }
     run.pendingSocial.set(call.id, { action: social, key, user });
   }
-  // 主动找用户: the first message to the user in a proactive activation must fit the pace tier
-  const toUser = tool.name === 'send_message' || social === 'chat';
+  // 主动找用户: the first message to the user in a proactive activation must fit the pace tier.
+  // Not for urgent notices (login / captcha / payment stops) or replies to a message just received.
+  const toUser = (tool.name === 'send_message' && !args?.urgent) || (social === 'chat' && !args?.replying);
   if (toUser && run.proactive && !run.initiativeUsed) {
     const why = initiativeBlock(s, await initiativeLog());
     if (why) {
@@ -339,6 +356,18 @@ async function gate(s: Settings, run: Running, call: ToolCall, tool: AgentTool, 
       return { block: `${why}。这不是错误，做点别的或者结束这次活动。`, soft: true };
     }
     run.pendingInitiative = call.id;
+  }
+  // finalise the text to be typed (replyer rewrite, cleanup, length, repeat check) BEFORE review /
+  // approval, so the reviewer and the user judge exactly what will be sent
+  if (tool.name === 'type' && tab) {
+    const prep = await prepareTyped(s, tab, args, targetDesc, run.ctrl.signal);
+    if (prep.skip || prep.error) {
+      run.pendingSocial.delete(call.id);
+      if (run.pendingInitiative === call.id) run.pendingInitiative = undefined;
+      return { block: (prep.skip ?? prep.error)!, soft: true };
+    }
+    args.text = prep.text;
+    Object.defineProperty(args, '__prepared', { value: prep, enumerable: false });
   }
   if (policy === 'auto') return;
 

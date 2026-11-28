@@ -50,7 +50,7 @@ function classifyRaw(tool: string, args: any, targetDesc: string, url: string): 
     if (/^(\d[\d.,kKmM万]*\s+likes?\.\s*)?like$/i.test(l) || /^(赞|点赞|喜欢)$/.test(label)) return 'like';
     if (/replies?\.\s*reply$/i.test(l) || /\d/.test(label)) return null; // opens composer / counters
     if (/^(reply|回复|评论|发送评论|发表评论|comment|post reply)$/i.test(label)) return 'reply';
-    if (/^(send|发送)$/i.test(label)) return isPrivateChat(url) ? 'chat' : 'reply';
+    if (/^(send|发送)$/i.test(label)) return isPrivateChat(url) ? 'chat' : null; // unknown chat apps: don't throttle
     if (/^(post|post all|tweet|发帖|发布|发推|发表)$/i.test(label)) {
       // on X a "Post" button inside a status page reply box is a reply
       return /\/status\/\d+/.test(url) ? 'reply' : 'post';
@@ -170,11 +170,14 @@ export function mostSimilar(text: string, posts: OwnPost[]): { post?: OwnPost; s
 export interface Interaction { key: string; user?: string; ts: number }
 
 /** a stable key for "the thing being replied to": the status URL, else a hash of its visible text */
-export function threadKey(url: string, area: string): string {
+export function threadKey(url: string, area: string): string | undefined {
   const m = url.match(/^(https?:\/\/[^/]+\/[^?#]*?\/(status|video|p|post)\/[\w-]+)/i);
   if (m) return m[1].toLowerCase();
-  let h = 0;
+  // without a permalink we need enough surrounding text to identify the item; otherwise don't guess
+  // (a constant key would block every later reply on the whole site)
   const t = area.replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (t.length < 20) return undefined;
+  let h = 0;
   for (let i = 0; i < t.length; i++) h = (Math.imul(31, h) + t.charCodeAt(i)) | 0;
   return `${new URL(url || 'about:blank').host}#${(h >>> 0).toString(36)}`;
 }
@@ -204,7 +207,7 @@ export function repeatReason(list: Interaction[], key: string, user: string | un
 
 // ---------------- platform risk signals (rate limits, captchas) ----------------
 
-const RISK = /(rate limit|too many requests|try again later|you are unable to|temporarily (limited|restricted)|suspicious activity|verify (you are|you're) (human|not a robot)|captcha|操作(过于|太)频繁|请稍后再试|访问过于频繁|账号(存在)?异常|安全验证|请完成验证|滑块验证)/i;
+const RISK = /(rate limit exceeded|you are over the (daily )?limit|too many requests|temporarily (limited|restricted|locked)|unusual activity|verify (that )?you('re| are) (a )?human|complete the (security )?(check|captcha)|操作(过于|太)频繁|访问过于频繁|账号存在异常|请完成安全验证|滑块验证|请拖动滑块)/i;
 
 export function riskSignal(text: string): string | null {
   const m = text.match(RISK);
