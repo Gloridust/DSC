@@ -366,3 +366,16 @@ test('compaction: append-only until the threshold; trims stale snapshots first w
   assert.equal(JSON.stringify(msgs), before, 'input must not be mutated');
   assert.equal(out!.filter((m: any) => m.role === 'tool' && m.content.startsWith('[较早的')).length, 4);
 });
+
+import { replyerSystem } from '../src/background/replyer';
+import { buildSystemPrompt } from '../src/background/prompt';
+
+test('cache: stable system prompts (no per-call data)', () => {
+  const s = mergeSettings({ persona: { persona: '你是小鲸', name: '小鲸' } });
+  const a = replyerSystem(s), b = replyerSystem(structuredClone(s));
+  assert.equal(a, b);
+  assert.ok(!/场景：|草稿：|语境/.test(a.split('posting_style>').pop()!.replace(/当时的场景|这个场景|场景标明/g, '')), 'scene/draft must live in the user message');
+  const sp1 = buildSystemPrompt(s, []), sp2 = buildSystemPrompt(s, []);
+  assert.equal(sp1, sp2);
+  assert.ok(!/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(sp1), 'no timestamps in the system prompt');
+});

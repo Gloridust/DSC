@@ -358,6 +358,7 @@ export const browserTools: AgentTool[] = [
           const area = (target.match(/\(所在区域: (.*)\)$/) ?? [])[1] ?? '';
           const host = (() => { try { return new URL(t.url ?? '').hostname.replace(/^www\./, ''); } catch { return ''; } })();
           const r = await polish(s, p.text, { kind: sceneOf(t.url ?? '', target), area, host, signal: ctx.signal });
+          if (r.skip) return text('回复器判断这条不太值得回（没什么具体可说，或对方并不是在跟你说话），这次就不回了，看看别的吧。没有输入任何内容。');
           if (r.changed) { note += `（回复器改写为：「${clip(r.text, 80)}」）`; p = { ...p, text: r.text }; }
           else if (r.note) note += `（${r.note}）`;
         }

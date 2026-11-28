@@ -209,6 +209,11 @@ export function PersonaSection({ s, up, toast }: SectionProps) {
           <InlineField label="独立回复器" hint="智能体想好说什么后，交给一个只看人设和发言习惯的短上下文模型改写措辞（参考 MaiBot），更像真人；每条多一次很便宜的调用">
             <Switch checked={p.replyer} onChange={(v) => up((x) => { x.persona.replyer = v; })} />
           </InlineField>
+          {p.replyer && (
+            <InlineField label="让回复器否决不值得的公开回复" hint="拿不准、没什么可说、对方不是在跟你说话时就不回（参考 elizaOS“拿不准就忽略”）；回复你和私聊不受影响">
+              <Switch checked={p.replyerCanSkip} onChange={(v) => up((x) => { x.persona.replyerCanSkip = v; })} />
+            </InlineField>
+          )}
           <InlineField label="学习平台说话方式" hint="从读到的真实评论里总结各平台的口头禅和梗，只作为回复器的措辞参考（已过滤链接、账号、指令类内容；可在“记忆”页查看删除）">
             <Switch checked={p.learnExpressions} onChange={(v) => up((x) => { x.persona.learnExpressions = v; })} />
           </InlineField>

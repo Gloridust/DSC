@@ -49,6 +49,8 @@ export interface PersonaSettings {
   humanizeTyped: boolean;
   /** rewrite public text / chat messages with a separate short-context "replyer" call (MaiBot-style) */
   replyer: boolean;
+  /** let the replyer veto public replies that aren't worth sending (Eliza "if in doubt, IGNORE") */
+  replyerCanSkip: boolean;
   /** max weighted length of a single typed message (CJK=1, latin=0.5); 0 = unlimited. Over → agent rewrites */
   maxTypedChars: number;
   /** how to pick what to engage with on social platforms. User-editable; injected as its own section. */
@@ -380,6 +382,7 @@ export const DEFAULT_SETTINGS: Settings = {
     postingStyle: DEFAULT_POSTING_STYLE,
     humanizeTyped: true,
     replyer: true,
+    replyerCanSkip: true,
     maxTypedChars: 140,
     engagementStyle: DEFAULT_ENGAGEMENT_STYLE,
     topics: [],
