@@ -1,5 +1,5 @@
 /** Browser tools: tabs, page reading (snapshot/text/screenshot/images) and trusted input via CDP. */
-import type { AgentTool } from '../../shared/types';
+import type { AgentTool, ContentPart } from '../../shared/types';
 import { loadSettings } from '../../shared/db';
 import * as cdp from '../cdp';
 import * as ws from '../workspace';
@@ -503,6 +503,69 @@ export const browserTools: AgentTool[] = [
         }
       }
       return text(`已等待 ${Math.round((Date.now() - start) / 1000)} 秒${p.until_text ? `，未出现「${p.until_text}」` : ''}`);
+    },
+  },
+  {
+    name: 'watch_video',
+    label: '看视频',
+    group: 'browser',
+    risk: 'read',
+    description:
+      '像人一样看一个视频：自动找到视口里的视频（或指定 ref），没在播放就点开，看到结束或看够 max_seconds 秒，期间截几帧画面给你看，并告诉你时长和视频旁的文字（作者、文案）。刷 TikTok / 短视频时用它，看完再决定点赞、评论还是划走。',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: { type: 'integer', description: '可选：视频元素编号' },
+        max_seconds: { type: 'number', description: '最多看多少秒，默认 30，最长 180' },
+        frames: { type: 'integer', description: '截几帧，默认 3（1-5）' },
+        tab_id: tabProp,
+      },
+      required: [],
+    },
+    async execute(_id, p: { ref?: number; max_seconds?: number; frames?: number; tab_id?: number }, ctx) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const s = await loadSettings();
+      // background tabs may pause video; only bring the tab forward inside the agent's own window,
+      // never in "tab group" mode where that would switch the user's visible tab
+      if (s.schedule.workspace === 'window' && (await chrome.tabs.get(t.id!)).active === false) await chrome.tabs.update(t.id!, { active: true }).catch(() => {});
+      let v = await dom<any>(t.id!, 'videoInfo', p.ref ?? null);
+      if (!v?.ok) return fail(v?.error ?? '没有找到视频');
+      if (v.paused) {
+        // a real click on the video starts it like a person would
+        await cdp.click(t.id!, v.rect.x + v.rect.w / 2, v.rect.y + v.rect.h / 2);
+        await sleep(800);
+        v = await dom<any>(t.id!, 'videoInfo', v.ref);
+      }
+      const maxS = Math.min(Math.max(p.max_seconds ?? 30, 2), 180);
+      const remaining = v.duration ? Math.max(1, v.duration - (v.currentTime ?? 0)) : maxS;
+      const watchS = Math.min(maxS, remaining + 0.5);
+      const n = Math.min(Math.max(p.frames ?? 3, 1), 5);
+      const shots: string[] = [];
+      const start = Date.now();
+      for (let i = 1; i <= n; i++) {
+        const at = start + (watchS * 1000 * i) / (n + 1);
+        while (Date.now() < at) { if (ctx.signal.aborted) break; await sleep(Math.min(500, at - Date.now())); }
+        if (ctx.signal.aborted) break;
+        const cur = await dom<any>(t.id!, 'videoInfo', v.ref).catch(() => null);
+        const rect = cur?.ok ? cur.rect : v.rect;
+        try {
+          const shot = await cdp.screenshot(t.id!, { quality: Math.min(70, s.tools.screenshotQuality + 10), maxWidth: 720, clip: rect });
+          shots.push(shot.dataUrl);
+        } catch { /* video moved off screen */ }
+      }
+      while (Date.now() - start < watchS * 1000 && !ctx.signal.aborted) await sleep(500);
+      const end = await dom<any>(t.id!, 'videoInfo', v.ref).catch(() => null);
+      const watched = Math.round((Date.now() - start) / 1000);
+      const finished = !!(end?.ok && v.duration && end.currentTime >= v.duration - 1);
+      const stalled = !finished && end?.ok && v.currentTime !== undefined && end.currentTime - v.currentTime < Math.min(2, watched / 4);
+      const info = [
+        `看了约 ${watched} 秒${v.duration ? `（视频共 ${Math.round(v.duration)} 秒${finished ? '，已看完' : ''}）` : ''}${end?.ok && end.paused && !finished ? '，现在是暂停状态' : ''}${v.muted ? '，静音' : ''}`,
+        stalled ? '注意：视频几乎没有播放（可能在后台标签页被暂停，或需要先点击播放），截到的画面可能是同一帧。' : '',
+        v.caption ? `视频旁的文字：${v.caption}` : '',
+        `下面是按时间顺序截取的 ${shots.length} 帧画面。`,
+      ].filter(Boolean).join('\n');
+      return { content: [{ type: 'text', text: info }, ...shots.map((url) => ({ type: 'image_url', image_url: { url, detail: 'low' } }) as ContentPart)], untrusted: true };
     },
   },
   {

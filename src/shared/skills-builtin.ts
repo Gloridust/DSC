@@ -32,7 +32,7 @@ export const BUILTIN_SKILLS: SiteSkill[] = [
 - 首页：https://x.com/home ，顶部有 "For you / 为你推荐" 与 "Following / 正在关注" 两个标签。
 - 信息流里每条帖子是一个 article；read_page 会列出帖子文字以及回复、转帖、喜欢、书签、分享等按钮（按钮的 aria-label 里带数字，如 "12 Likes. Like"）。
 - 刷推：scroll 向下，每屏阅读后再决定是否互动。键盘快捷键：j/k 上下切换帖子，l 喜欢，r 回复，t 转帖，n 新帖（需要焦点在页面上）。
-- 查看大图：点击图片会打开查看器，或用 view_image(ref) 直接看原图。视频可以 wait 若干秒观看，用 screenshot 看画面。
+- 查看大图：点击图片会打开查看器，或用 view_image(ref) 直接看原图。视频用 watch_video 观看。
 - 发帖：点击左侧 "Post"/"发帖" 按钮或在首页顶部 "What is happening?!" 输入框中 type，然后点击 "Post" 按钮。字数上限普通账号 280（中文约 140 字）。
 - 配图发帖：在编辑框旁边的图片按钮上使用 upload_file（页面中有隐藏的 input[type=file]，data-testid="fileInput"），确认缩略图出现后再点 Post。
 - 回复：点击帖子的回复按钮，在弹出的对话框中输入，点击 "Reply"。
@@ -48,7 +48,7 @@ export const BUILTIN_SKILLS: SiteSkill[] = [
     domains: ['tiktok.com'],
     content: `# TikTok 网页版操作指南
 - 推荐流：https://www.tiktok.com/foryou （或 /explore）。一次显示一个视频，向下 scroll 或按 ArrowDown 切换到下一个。
-- 观看：用 wait 停留若干秒（真人一般看 5-60 秒，感兴趣的看完），用 screenshot 看画面内容；read_page 可以读到作者、文案、话题标签、背景音乐。
+- 观看：用 watch_video 看当前视频（它会看到结束或看够指定秒数，并截几帧画面给你）。真人一般看 5-60 秒，没兴趣的几秒就划走，感兴趣的看完；read_page 可以读到作者、文案、话题标签、背景音乐。
 - 视频右侧有 喜欢(心形)、评论、收藏、分享 按钮；点击评论图标打开评论区，可阅读热评。
 - 静音：网页版默认可能静音，不影响你理解内容（你主要依靠画面与文案）。
 - 评论：打开评论区，点击底部 "Add comment..." 输入框，type 后点击发布按钮。

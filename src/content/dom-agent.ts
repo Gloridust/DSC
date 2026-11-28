@@ -43,9 +43,10 @@ interface DscApi {
   scrollElement(ref: number | null, dy: number): { ok: boolean; y?: number };
   elementAt(x: number, y: number): string;
   describe(ref: number): string;
+  videoInfo(ref: number | null): { ok: boolean; error?: string; ref?: number; rect?: Rect; duration?: number; currentTime?: number; paused?: boolean; muted?: boolean; caption?: string };
 }
 
-const VERSION = 4;
+const VERSION = 5;
 
 if (!globalThis.__dsc || globalThis.__dsc.version !== VERSION) {
   let nextRef = 1;
@@ -460,7 +461,31 @@ if (!globalThis.__dsc || globalThis.__dsc.version !== VERSION) {
     return describe(el, roleOf(el)) + (ctx ? ` (所在区域: ${ctx})` : '');
   };
 
-  globalThis.__dsc = { version: VERSION, docId, snapshot, locate, focus, clearValue, selectOption, pageText, find, imageInfo, scrollInfo, scrollElement, elementAt, describe: describeRef };
+  /** the video to watch: by ref, else the largest one visible in the viewport */
+  const videoInfo: DscApi['videoInfo'] = (ref) => {
+    let v: HTMLVideoElement | null = null;
+    if (ref != null) {
+      const el = elOf(ref);
+      v = el ? ((el.tagName === 'VIDEO' ? el : el.querySelector('video')) as HTMLVideoElement | null) : null;
+      if (!v) return { ok: false, error: `[${ref}] 不是视频，也不包含视频` };
+    } else {
+      let best = 0;
+      for (const cand of Array.from(document.querySelectorAll('video'))) {
+        const r = cand.getBoundingClientRect();
+        const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
+        const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+        if (w * h > best) { best = w * h; v = cand; }
+      }
+      if (!v) return { ok: false, error: '视口里没有视频' };
+    }
+    const r = v.getBoundingClientRect();
+    // nearby text (author / caption / music) helps the model understand what it watched
+    const box = v.closest('article,[data-e2e*=item],[class*=item],section,li') as HTMLElement | null;
+    const caption = box ? clip(norm(box.innerText), 300) : '';
+    return { ok: true, ref: refOf(v), rect: { x: r.left, y: r.top, w: r.width, h: r.height }, duration: Number.isFinite(v.duration) ? v.duration : undefined, currentTime: v.currentTime, paused: v.paused, muted: v.muted, caption };
+  };
+
+  globalThis.__dsc = { version: VERSION, docId, videoInfo, snapshot, locate, focus, clearValue, selectOption, pageText, find, imageInfo, scrollInfo, scrollElement, elementAt, describe: describeRef };
 }
 
 export {};
