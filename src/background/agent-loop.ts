@@ -29,7 +29,8 @@ export interface LoopConfig {
   maxSteps: number;
   /** epoch ms; a function so time spent waiting for the user can be excluded */
   deadline: () => number;
-  beforeToolCall?: (call: ToolCall, tool: AgentTool, args: any, messages: LlmMessage[]) => Promise<{ block?: string } | void>;
+  /** block = don't run (agent gets the reason); soft = expected pacing, not a failure */
+  beforeToolCall?: (call: ToolCall, tool: AgentTool, args: any, messages: LlmMessage[]) => Promise<{ block?: string; soft?: boolean } | void>;
   afterToolCall?: (call: ToolCall, tool: AgentTool, args: any, result: ToolResultContent) => Promise<ToolResultContent>;
   drainSteering?: () => LlmMessage[];
   /** human pacing between steps; receives this step's tool results; resolves early on abort */
@@ -208,9 +209,9 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
             if (recentCalls.length > 6) recentCalls.shift();
             const repeats = recentCalls.filter((x) => x === sig).length;
             await emit({ type: 'tool_start', call, tool, args });
-            const gate = await cfg.beforeToolCall?.(call, tool, args, messages).catch((e) => ({ block: `审查出错: ${(e as Error).message}` }));
+            const gate = await cfg.beforeToolCall?.(call, tool, args, messages).catch((e) => ({ block: `审查出错: ${(e as Error).message}`, soft: false }));
             if (gate && gate.block) {
-              result = { content: [{ type: 'text', text: `动作未执行：${gate.block}` }], isError: true };
+              result = { content: [{ type: 'text', text: `动作未执行：${gate.block}` }], isError: true, details: { blocked: true, soft: !!gate.soft } };
             } else {
               try {
                 const ctx = cfg.toolContext(call);

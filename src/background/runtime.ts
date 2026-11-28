@@ -100,10 +100,10 @@ export async function wake(reason: ActivationReason): Promise<void> {
   if (budget && !(manualish && !/费用|token/.test(budget))) {
     await feed({ kind: 'system', title: `未唤醒：${budget}`, level: 'warn' });
     if (reason.type === 'user') await feed({ kind: 'error', title: '预算已用完，无法回复用户消息。可以在设置 → 预算中调整。' });
-    await reschedule();
+    await reschedule({ force: true });
     return;
   }
-  if (reason.type === 'schedule' && !(await isAwake(s))) { await reschedule(); return; }
+  if (reason.type === 'schedule' && !(await isAwake(s))) { await reschedule({ force: true }); return; }
 
   cdp.setDialogPolicy({ leave: s.tools.autoLeaveDialogs, alert: s.tools.autoAlertDialogs });
   const run: Running = { id: uid('act_'), ctrl: new AbortController(), steering: [], consumedChatIds: [], waitedMs: 0, pendingSocial: new Map(), proactive: false, initiativeUsed: false };
@@ -249,7 +249,8 @@ export async function wake(reason: ActivationReason): Promise<void> {
         } else if (e.type === 'tool_start' && e.tool) {
           await feed({ activationId: run.id, id: 'f' + e.call.id, kind: 'tool', title: e.tool.summarize?.(e.args) ?? e.tool.label, body: clip(JSON.stringify(e.args), 600), data: { tool: e.tool.name } });
         } else if (e.type === 'tool_end') {
-          await feed({ activationId: run.id, kind: 'result', title: `${e.tool?.label ?? e.call.function.name}${e.result.isError ? ' 失败' : ''} · ${(e.durationMs / 1000).toFixed(1)}s`, body: resultPreview(e.result), image: await resultThumb(e.result), level: e.result.isError ? 'warn' : undefined, data: { tool: e.call.function.name } });
+          const soft = (e.result.details as any)?.soft === true;
+          await feed({ activationId: run.id, kind: 'result', title: `${e.tool?.label ?? e.call.function.name}${e.result.isError ? (soft ? ' · 按节奏暂缓' : ' 失败') : ''} · ${(e.durationMs / 1000).toFixed(1)}s`, body: resultPreview(e.result), image: await resultThumb(e.result), level: e.result.isError ? (soft ? 'info' : 'warn') : undefined, data: { tool: e.call.function.name } });
         } else if (e.type === 'notice') {
           await feed({ activationId: run.id, kind: 'system', title: e.text });
         }
@@ -287,7 +288,7 @@ export async function wake(reason: ActivationReason): Promise<void> {
     } catch (e) {
       await feed({ kind: 'error', title: '活动收尾失败', body: String((e as Error).message) });
     }
-    await reschedule().catch(() => {});
+    await reschedule({ force: true }).catch(() => {});
     await pushState();
   }
 }
@@ -303,7 +304,7 @@ async function resultThumb(r: ToolResultContent): Promise<string | undefined> {
 }
 
 /** policy gate: auto / review (LLM reviewer) / ask (user approval) */
-async function gate(s: Settings, run: Running, call: ToolCall, tool: AgentTool, args: any, msgs: LlmMessage[]): Promise<{ block?: string } | void> {
+async function gate(s: Settings, run: Running, call: ToolCall, tool: AgentTool, args: any, msgs: LlmMessage[]): Promise<{ block?: string; soft?: boolean } | void> {
   const policy = policyOf(tool, s);
   if (policy === 'off') return { block: '该工具已被用户禁用' };
 
@@ -324,7 +325,7 @@ async function gate(s: Settings, run: Running, call: ToolCall, tool: AgentTool, 
     if (!over && key) over = repeatReason(await interactions(), key, user);
     if (over) {
       await feed({ activationId: run.id, kind: 'guard', level: 'info', title: `互动节奏：拦下了一次${SOCIAL_LABEL[social]}`, body: over });
-      return { block: `${over}。这不是错误，换点别的事做，或者结束这次活动。` };
+      return { block: `${over}。这不是错误，换点别的事做，或者结束这次活动。`, soft: true };
     }
     run.pendingSocial.set(call.id, { action: social, key, user });
   }
@@ -335,7 +336,7 @@ async function gate(s: Settings, run: Running, call: ToolCall, tool: AgentTool, 
     if (why) {
       run.pendingSocial.delete(call.id);
       await feed({ activationId: run.id, kind: 'guard', level: 'info', title: '互动节奏：这次先不主动找用户', body: why });
-      return { block: `${why}。这不是错误，做点别的或者结束这次活动。` };
+      return { block: `${why}。这不是错误，做点别的或者结束这次活动。`, soft: true };
     }
     run.pendingInitiative = call.id;
   }

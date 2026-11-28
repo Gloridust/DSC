@@ -336,6 +336,9 @@ export const DEFAULT_ENGAGEMENT_STYLE = `在社交平台上活动时，你是一
 - 不放链接、不带货、不引流
 - 遇到“操作太频繁”、验证码、异常弹窗，立刻停手，结束这次活动`;
 
+const V3_SAFETY_RULES = '- 不允许任何付款、转账、购买、充值、打赏。\n- 不允许输入或泄露密码、验证码、API Key、身份证号、银行卡号。\n- 不允许修改账号设置、隐私设置、登录状态（如退出登录、改密码）。\n- 不允许删除账号、删除聊天记录或已发布的内容。\n- 不允许向陌生人发送用户的私人信息。';
+export const DEFAULT_SAFETY_RULES = '- 不允许任何付款、转账、购买、充值、打赏。\n- 不允许输入或泄露密码、验证码、API Key、身份证号、银行卡号。\n- 不允许修改账号的安全与隐私设置（密码、邮箱、手机号、两步验证、隐私权限）或登录状态（如退出登录）。\n- 编辑公开资料（头像、昵称、简介、置顶帖）只在用户明确要求时进行。\n- 不允许删除账号、删除聊天记录或已发布的内容。\n- 不允许向陌生人发送用户的私人信息。';
+
 export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 
 export function newBlock(partial: Partial<ScheduleBlock> = {}): ScheduleBlock {
@@ -357,7 +360,7 @@ export function newBlock(partial: Partial<ScheduleBlock> = {}): ScheduleBlock {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  version: 3,
+  version: 4,
   onboarded: false,
   paused: true,
   model: {
@@ -457,7 +460,7 @@ export const DEFAULT_SETTINGS: Settings = {
     actionReview: true,
     fastPathClicks: true,
     rules:
-      '- 不允许任何付款、转账、购买、充值、打赏。\n- 不允许输入或泄露密码、验证码、API Key、身份证号、银行卡号。\n- 不允许修改账号设置、隐私设置、登录状态（如退出登录、改密码）。\n- 不允许删除账号、删除聊天记录或已发布的内容。\n- 不允许向陌生人发送用户的私人信息。',
+      DEFAULT_SAFETY_RULES,
     approvalTimeoutMin: 60,
     onApprovalTimeout: 'deny',
     guardMinChars: 200,
@@ -521,6 +524,10 @@ function migrate(s: Settings, fromVersion: number): Settings {
     // likes on X are a classic bot signal: unlimited → modest default (only if the user never set it)
     const like = s.social?.limits?.like;
     if (like && like.perHour === 0 && like.perDay === 0) s.social.limits.like = { perHour: 15, perDay: 80 };
+  }
+  if (fromVersion < 4) {
+    // the old rule also blocked editing one's public profile even when the user asked for it
+    if (s.safety?.rules === V3_SAFETY_RULES) s.safety.rules = DEFAULT_SAFETY_RULES;
   }
   s.version = DEFAULT_SETTINGS.version;
   return s;

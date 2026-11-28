@@ -91,7 +91,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (!s.model.apiKey) await setState({ status: 'unconfigured' });
     else if (s.paused && st.status !== 'active') await setState({ status: 'paused' });
     else if (!s.paused && (st.status === 'paused' || st.status === 'unconfigured')) await setState({ status: 'idle' });
-    await reschedule();
+    await reschedule({ force: true });
     await pushState();
   }, 500);
 });
@@ -148,13 +148,13 @@ async function handle(msg: UiRequest): Promise<unknown> {
       await patchSettings((s) => { s.paused = msg.paused; });
       if (msg.paused) await stopActivation('用户暂停');
       await setState({ status: msg.paused ? 'paused' : 'idle' });
-      await reschedule();
+      await reschedule({ force: true });
       await pushState();
       return { ok: true };
     case 'stopActivation': await stopActivation(); return { ok: true };
     case 'chat': await onUserChat(msg.text); return { ok: true };
     case 'resolveApproval': await resolveApproval(msg.id, msg.decision); await pushState(); return { ok: true };
-    case 'reschedule': await reschedule(); await pushState(); return { ok: true };
+    case 'reschedule': await reschedule({ force: true }); await pushState(); return { ok: true };
     case 'runReflection': await dailyReflection(); return { ok: true };
     case 'clearHistory': await dbClear(STORES.feed); return { ok: true };
     case 'testApi': return testApi();
@@ -208,4 +208,4 @@ async function testApi(): Promise<{ ok: boolean; steps: ApiTestStep[] }> {
 void boot();
 
 // debugging / e2e hook (service-worker scope only; unreachable from web pages)
-(globalThis as any).__dscDebug = { ALL_TOOLS, dialogs: dialogState };
+(globalThis as any).__dscDebug = { ALL_TOOLS, dialogs: dialogState, reschedule };

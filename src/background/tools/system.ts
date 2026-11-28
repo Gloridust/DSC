@@ -89,7 +89,7 @@ export const systemTools: AgentTool[] = [
       const cur = await currentBlock(s);
       if (!cur) return fail('当前不在任何作息时段内');
       await markBlockFinished(cur.occ.key);
-      await reschedule();
+      await reschedule({ force: true });
       return text(`已结束「${cur.occ.block.name}」时段。`, { terminate: true, details: { summary: p.summary } });
     },
   },
