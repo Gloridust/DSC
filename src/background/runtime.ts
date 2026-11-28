@@ -3,6 +3,7 @@
  */
 import type { ActivationReason, ChatMessage, LlmMessage, ToolCall, ToolResultContent, AgentTool } from '../shared/types';
 import type { Settings, SocialAction } from '../shared/settings';
+import { INITIATIVE_TIERS } from '../shared/settings';
 import { modelSupportsVision } from '../shared/settings';
 import { STORES, dbLatest, dbPut, loadSettings, patchSettings, uid } from '../shared/db';
 import { getCoreBlocks, recall, formatCard } from '../shared/memory';
@@ -20,7 +21,7 @@ import * as cdp from './cdp';
 import { looksHarmless, reviewAction, screenResult } from './guard';
 import { requestApproval, pendingApprovals } from './approvals';
 import { activationDeadline, budgetExceeded, dayStart, isAwake, reschedule, scheduleNote } from './scheduler';
-import { checkQuota, classifySocial, firstHandle, interactions, nextTopics, ownPosts, platformCooldownUntil, quotaSummary, recordInteraction, recordSocial, repeatReason, riskSignal, setPlatformCooldown, SOCIAL_LABEL, socialUsage, threadKey } from './social';
+import { initiativeBlock, initiativeLog, recordInitiative, checkQuota, classifySocial, firstHandle, interactions, nextTopics, ownPosts, platformCooldownUntil, quotaSummary, recordInteraction, recordSocial, repeatReason, riskSignal, setPlatformCooldown, SOCIAL_LABEL, socialUsage, threadKey } from './social';
 import { describeTarget } from './tools/browser';
 import { compactIfNeeded, consolidateActivation, recentActivity } from './jobs';
 import { dialogMessage, dom } from './tools/common';
@@ -37,6 +38,10 @@ interface Running {
   waitingSince?: number;
   /** social actions that passed the quota check, recorded once they succeed */
   pendingSocial: Map<string, { action: SocialAction; key?: string; user?: string }>;
+  /** woke up on its own with nobody waiting → any message to the user starts a conversation */
+  proactive: boolean;
+  initiativeUsed: boolean;
+  pendingInitiative?: string;
 }
 
 let running: Running | null = null;
@@ -101,7 +106,7 @@ export async function wake(reason: ActivationReason): Promise<void> {
   if (reason.type === 'schedule' && !(await isAwake(s))) { await reschedule(); return; }
 
   cdp.setDialogPolicy({ leave: s.tools.autoLeaveDialogs, alert: s.tools.autoAlertDialogs });
-  const run: Running = { id: uid('act_'), ctrl: new AbortController(), steering: [], consumedChatIds: [], waitedMs: 0, pendingSocial: new Map() };
+  const run: Running = { id: uid('act_'), ctrl: new AbortController(), steering: [], consumedChatIds: [], waitedMs: 0, pendingSocial: new Map(), proactive: false, initiativeUsed: false };
   running = run;
   const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 20_000);
   // deadline is set once the schedule context is known; the loop wraps up gracefully at the deadline,
@@ -137,6 +142,9 @@ export async function wake(reason: ActivationReason): Promise<void> {
     const tools = enabledTools(s);
     const unread = await unreadChats();
     run.consumedChatIds.push(...unread.map((m) => m.id));
+    // nobody is waiting (no unread side-panel chat, no unread badge like "(3) Telegram") → messages are proactive
+    const badge = (await ws.agentTabs()).some((t) => /^\(\d+\)/.test(t.title ?? ''));
+    run.proactive = (reason.type === 'schedule' || reason.type === 'self') && !unread.length && !badge;
     const chatHistory = (await dbLatest<ChatMessage>(STORES.chat, 'ts', 16)).reverse();
     const recallQuery = [reason.prompt, ...unread.map((m) => m.text), sched.occ?.block.activity, s.persona.goals].filter(Boolean).join('\n');
     const recalled = s.memory.enabled ? (await recall(recallQuery, { k: s.memory.recallK })).map(formatCard) : [];
@@ -152,7 +160,12 @@ export async function wake(reason: ActivationReason): Promise<void> {
       maxSteps: s.schedule.maxStepsPerActivation,
       endsAt: deadline(),
     });
-    const pace = quotaSummary(s, await socialUsage(await dayStart(s)));
+    let pace = quotaSummary(s, await socialUsage(await dayStart(s)));
+    if (run.proactive) {
+      const why = initiativeBlock(s, await initiativeLog());
+      const tier = INITIATIVE_TIERS[s.social.initiative];
+      pace += `${pace ? '\n' : ''}主动找用户聊天：${why ? `现在不行——${why}` : `可以，但不是必须（${tier.label}）`}。对方没回很正常，不要追问、不要抱怨。`;
+    }
     const recentOwn = (await ownPosts()).filter((x) => x.scene !== 'chat').slice(-8);
     const topics = await nextTopics(s.persona.topics, 2);
     const extra = [
@@ -169,6 +182,7 @@ export async function wake(reason: ActivationReason): Promise<void> {
       maxSteps: s.schedule.maxStepsPerActivation > 0 ? s.schedule.maxStepsPerActivation : Infinity,
       deadline,
       keepImages: s.tools.keepImages,
+      keepSnapshots: s.tools.keepSnapshots,
       llm: async (msgs, signal) => {
         const r = await chat(s.model, { messages: msgs, tools: toolSpecs(tools), signal });
         await bumpToday({ promptTokens: r.usage.prompt_tokens, completionTokens: r.usage.completion_tokens, cacheHitTokens: r.usage.prompt_cache_hit_tokens ?? 0, costUsd: r.costUsd });
@@ -189,6 +203,10 @@ export async function wake(reason: ActivationReason): Promise<void> {
             result = { ...result, content: [...result.content, { type: 'text', text: [...notes, open ? dialogMessage(open) : ''].filter(Boolean).join('\n') }], untrusted: result.untrusted || !!open };
             await feed({ activationId: run.id, kind: 'system', title: open ? `页面弹窗：${open.message || open.type}` : notes.join('；') });
           }
+        }
+        if (run.pendingInitiative === call.id) {
+          run.pendingInitiative = undefined;
+          if (!result.isError) { run.initiativeUsed = true; await recordInitiative(); }
         }
         const social = run.pendingSocial.get(call.id);
         if (social) {
@@ -305,6 +323,17 @@ async function gate(s: Settings, run: Running, call: ToolCall, tool: AgentTool, 
       return { block: `${over}。这不是错误，换点别的事做，或者结束这次活动。` };
     }
     run.pendingSocial.set(call.id, { action: social, key, user });
+  }
+  // 主动找用户: the first message to the user in a proactive activation must fit the pace tier
+  const toUser = tool.name === 'send_message' || social === 'chat';
+  if (toUser && run.proactive && !run.initiativeUsed) {
+    const why = initiativeBlock(s, await initiativeLog());
+    if (why) {
+      run.pendingSocial.delete(call.id);
+      await feed({ activationId: run.id, kind: 'guard', level: 'info', title: '互动节奏：这次先不主动找用户', body: why });
+      return { block: `${why}。这不是错误，做点别的或者结束这次活动。` };
+    }
+    run.pendingInitiative = call.id;
   }
   if (policy === 'auto') return;
 

@@ -130,6 +130,9 @@ export function ToolsSection({ s, up }: SectionProps) {
           <InlineField label="自动关闭网页提示框（alert）" hint="内容会告诉智能体；确认框（confirm）和输入框（prompt）始终交给智能体判断">
             <Switch checked={s.tools.autoAlertDialogs} onChange={(v) => up((x) => { x.tools.autoAlertDialogs = v; })} />
           </InlineField>
+          <InlineField label="上下文中保留的页面快照数" hint="更早的读页结果只留一行摘要：省 token、反应更快，也避免用到失效的元素编号">
+            <NumberInput value={s.tools.keepSnapshots} min={1} max={30} onChange={(v) => up((x) => { x.tools.keepSnapshots = v; })} />
+          </InlineField>
           <InlineField label="允许发送桌面通知">
             <Switch checked={s.tools.allowNotifications} onChange={(v) => up((x) => { x.tools.allowNotifications = v; })} />
           </InlineField>

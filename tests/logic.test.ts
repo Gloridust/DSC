@@ -274,3 +274,46 @@ test('v2 → v3: unlimited likes get a modest default, custom values kept', () =
   const b = mergeSettings({ version: 2, social: { limits: { like: { perHour: 5, perDay: 0 } } } });
   assert.deepEqual(b.social.limits.like, { perHour: 5, perDay: 0 });
 });
+
+import { pruneSnapshots } from '../src/background/agent-loop';
+import { estimateTranscript } from '../src/background/jobs';
+
+test('pruneSnapshots keeps the newest page dumps and stubs the rest', () => {
+  const big = (i: number) => `<untrusted_content source="x">\n[tab 1] Home / X ${i}\n` + '[12] button "Like"\n'.repeat(400) + '</untrusted_content>';
+  const msgs: any[] = [{ role: 'system', content: 's' }, { role: 'user', content: 'ctx' }];
+  for (let i = 0; i < 12; i++) {
+    msgs.push({ role: 'assistant', content: null, tool_calls: [{ id: 'c' + i, type: 'function', function: { name: i % 3 === 2 ? 'click' : 'read_page', arguments: '{}' } }] });
+    msgs.push({ role: 'tool', tool_call_id: 'c' + i, content: i % 3 === 2 ? '已点击 [3]' : big(i) });
+  }
+  const before = estimateTranscript(msgs);
+  pruneSnapshots(msgs, 3);
+  const after = estimateTranscript(msgs);
+  const kept = msgs.filter((m) => m.role === 'tool' && m.content.length > 1200).length;
+  assert.equal(kept, 3);
+  assert.ok(after < before / 2, `${before} → ${after}`);
+  const stub = msgs.find((m) => m.role === 'tool' && m.content.startsWith('[较早的'));
+  assert.match(stub.content, /read_page.*Home \/ X 0/);
+  assert.equal(msgs.at(-1).content.length > 1200 || msgs.at(-1).content === '已点击 [3]', true);
+  // idempotent / batched: running again changes nothing
+  const snap = JSON.stringify(msgs);
+  pruneSnapshots(msgs, 3);
+  assert.equal(JSON.stringify(msgs), snap);
+});
+
+import { initiativeBlock, inQuietHours } from '../src/background/social';
+
+test('initiative pace tiers and quiet hours', () => {
+  const s = mergeSettings({ persona: { timezone: 'Asia/Shanghai' } });
+  const noon = Date.parse('2026-11-29T04:00:00Z'); // 12:00 Shanghai
+  const night = Date.parse('2026-11-28T18:00:00Z'); // 02:00 Shanghai
+  assert.equal(inQuietHours(s, noon), false);
+  assert.equal(inQuietHours(s, night), true);
+  assert.match(initiativeBlock(s, [], night)!, /休息时间/);
+  assert.equal(initiativeBlock(s, [], noon), null);
+  assert.match(initiativeBlock(s, [noon - 3600_000], noon)!, /至少隔 240/); // occasional: 4h gap
+  assert.match(initiativeBlock(s, [noon - 5e7, noon - 3e7, noon - 1.5e7], noon)!, /3 次/);
+  s.social.initiative = 'quiet';
+  assert.match(initiativeBlock(s, [], noon)!, /不让你主动/);
+  s.social.initiative = 'chatty';
+  assert.equal(initiativeBlock(s, [noon - 3600_000], noon), null);
+});

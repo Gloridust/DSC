@@ -68,7 +68,22 @@ export interface SocialSettings {
   limits: Record<SocialAction, RateLimit>;
   /** minimum minutes between two actions of the same kind (0 = none) */
   minGapMin: Record<SocialAction, number>;
+  /** 主动找用户: how often the agent may start a conversation on its own (dsh-Go style pace tiers) */
+  initiative: InitiativeTier;
+  /** no proactive messages in this local time window ("" = off), e.g. 00:30–08:00 */
+  quietStart: string;
+  quietEnd: string;
 }
+
+export type InitiativeTier = 'quiet' | 'occasional' | 'often' | 'chatty';
+
+/** per rolling 24 h: max proactive conversations and min gap between them */
+export const INITIATIVE_TIERS: Record<InitiativeTier, { label: string; perDay: number; gapMin: number }> = {
+  quiet: { label: '安静（从不主动）', perDay: 0, gapMin: 0 },
+  occasional: { label: '偶尔（每天最多 3 次，间隔 4 小时）', perDay: 3, gapMin: 240 },
+  often: { label: '经常（每天最多 6 次，间隔 2 小时）', perDay: 6, gapMin: 120 },
+  chatty: { label: '话多（每天最多 12 次，间隔 30 分钟）', perDay: 12, gapMin: 30 },
+};
 
 export interface TimeRange { start: string; end: string } // "HH:MM"
 
@@ -181,6 +196,8 @@ export interface ToolSettings {
   autoScreenshot: boolean;
   /** keep only the last N screenshots in context (older ones replaced with placeholder) */
   keepImages: number;
+  /** keep only the last N page snapshots (read_page / get_text …) verbatim in context */
+  keepSnapshots: number;
   /** allow notify_user (desktop notifications) */
   allowNotifications: boolean;
   /** auto-accept the browser's "Leave site?" dialog when the agent navigates away */
@@ -373,6 +390,9 @@ export const DEFAULT_SETTINGS: Settings = {
       chat: { perHour: 0, perDay: 0 },
     },
     minGapMin: { follow: 30, reply: 8, post: 30, like: 0, chat: 0 },
+    initiative: 'occasional',
+    quietStart: '00:30',
+    quietEnd: '08:00',
   },
   schedule: {
     enabled: true,
@@ -406,6 +426,7 @@ export const DEFAULT_SETTINGS: Settings = {
     screenshotMaxWidth: 1280,
     autoScreenshot: false,
     keepImages: 6,
+    keepSnapshots: 4,
     allowNotifications: true,
     autoLeaveDialogs: true,
     autoAlertDialogs: true,

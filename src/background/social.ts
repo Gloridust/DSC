@@ -5,6 +5,8 @@
  */
 import type { SocialAction, Settings } from '../shared/settings';
 import { kvGet, kvSet } from '../shared/db';
+import { INITIATIVE_TIERS } from '../shared/settings';
+import { hmToMin, zonedParts } from '../shared/text';
 
 export const SOCIAL_LABEL: Record<SocialAction, string> = { follow: '关注', reply: '回复/评论', post: '发帖', like: '点赞', chat: '私聊消息' };
 
@@ -230,4 +232,38 @@ export async function nextTopics(topics: string[], n = 2): Promise<string[]> {
   for (const t of picked) used[t] = Date.now();
   await kvSet('topicUsage', used);
   return picked;
+}
+
+// ---------------- initiative: starting a conversation with the user unprompted ----------------
+
+
+export function inQuietHours(s: Settings, now = Date.now()): boolean {
+  const { quietStart: a, quietEnd: b } = s.social;
+  if (!a || !b || a === b) return false;
+  const z = zonedParts(new Date(now), s.persona.timezone);
+  const m = z.hour * 60 + z.minute;
+  const A = hmToMin(a), B = hmToMin(b);
+  return A < B ? m >= A && m < B : m >= A || m < B;
+}
+
+export async function initiativeLog(): Promise<number[]> {
+  return (await kvGet<number[]>('initiatives', [])).filter((t) => Date.now() - t < 86400_000);
+}
+
+export async function recordInitiative() {
+  const l = await initiativeLog();
+  l.push(Date.now());
+  await kvSet('initiatives', l);
+}
+
+/** null = may start a conversation now; otherwise why not */
+export function initiativeBlock(s: Settings, log: number[], now = Date.now()): string | null {
+  const tier = INITIATIVE_TIERS[s.social.initiative] ?? INITIATIVE_TIERS.occasional;
+  if (tier.perDay === 0) return '用户设置了不让你主动找他聊天，等他来找你';
+  if (inQuietHours(s, now)) return `现在是用户的休息时间（${s.social.quietStart}–${s.social.quietEnd}），别主动发消息打扰`;
+  const day = log.filter((t) => now - t < 86400_000);
+  if (day.length >= tier.perDay) return `过去 24 小时你已经主动找过用户 ${day.length} 次了，今天就到这儿`;
+  const last = Math.max(0, ...day);
+  if (last && now - last < tier.gapMin * 60_000) return `距离上次主动找用户才 ${Math.round((now - last) / 60000)} 分钟，至少隔 ${tier.gapMin} 分钟`;
+  return null;
 }

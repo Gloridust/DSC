@@ -1,6 +1,6 @@
 import type { SectionProps } from './main';
-import { Callout, Chips, Field, InlineField, NumberInput, Segmented, Switch, TextArea, TextInput, Icon, send } from '../ui/common';
-import { newBlock, type Routine, type ScheduleBlock, type SocialAction, type TitleTrigger } from '../shared/settings';
+import { Callout, Chips, Field, InlineField, NumberInput, Segmented, Select, Switch, TextArea, TextInput, Icon, send } from '../ui/common';
+import { INITIATIVE_TIERS, newBlock, type InitiativeTier, type Routine, type ScheduleBlock, type SocialAction, type TitleTrigger } from '../shared/settings';
 
 const SOCIAL_NAMES: Record<SocialAction, string> = { follow: '关注别人', reply: '公开回复 / 评论', post: '发帖', like: '点赞', chat: '私聊消息（Telegram、私信）' };
 import { hmToMin } from '../shared/text';
@@ -187,6 +187,16 @@ export function ScheduleSection({ s, up }: SectionProps) {
       <section class="section">
         <div class="section-title">互动节奏</div>
         <div class="card">
+          <InlineField label="主动找我聊天" hint="没人找它时，它自己发起聊天的频率；回复你的消息永远不受限制">
+            <Select value={s.social.initiative} options={(Object.keys(INITIATIVE_TIERS) as InitiativeTier[]).map((k) => [k, INITIATIVE_TIERS[k].label] as [InitiativeTier, string])} onChange={(v) => up((x) => { x.social.initiative = v; })} />
+          </InlineField>
+          <InlineField label="免打扰时间" hint="这段时间不主动发消息；两个时间相同表示关闭">
+            <span class="row" style={{ flexWrap: 'nowrap' }}>
+              <input class="input" type="time" style={{ width: '110px' }} value={s.social.quietStart} onChange={(e) => up((x) => { x.social.quietStart = (e.target as HTMLInputElement).value; })} />
+              <span class="muted">–</span>
+              <input class="input" type="time" style={{ width: '110px' }} value={s.social.quietEnd} onChange={(e) => up((x) => { x.social.quietEnd = (e.target as HTMLInputElement).value; })} />
+            </span>
+          </InlineField>
           <InlineField label="限制关注、回复、发帖、点赞的频率" hint="超出上限的动作会被直接拦下；智能体每次醒来也会看到今天还剩多少">
             <Switch checked={s.social.enabled} onChange={(v) => up((x) => { x.social.enabled = v; })} />
           </InlineField>

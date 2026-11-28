@@ -30,6 +30,8 @@ export interface LoopConfig {
   /** epoch ms; a function so time spent waiting for the user can be excluded */
   deadline: () => number;
   keepImages: number;
+  /** how many recent page snapshots to keep verbatim (older ones become one-line stubs) */
+  keepSnapshots?: number;
   beforeToolCall?: (call: ToolCall, tool: AgentTool, args: any, messages: LlmMessage[]) => Promise<{ block?: string } | void>;
   afterToolCall?: (call: ToolCall, tool: AgentTool, args: any, result: ToolResultContent) => Promise<ToolResultContent>;
   drainSteering?: () => LlmMessage[];
@@ -95,6 +97,32 @@ export function pruneImages(messages: LlmMessage[], keep: number) {
   }
 }
 
+/** tools whose results are bulky page dumps that go stale as soon as the page changes */
+const SNAPSHOT_TOOLS = new Set(['read_page', 'get_text', 'find', 'run_js', 'fs_read', 'knowledge_search', 'tabs_list']);
+
+/**
+ * Replace all but the newest `keep` bulky page snapshots with a one-line stub. Stale snapshots are
+ * the main source of context growth (~70K tokens/step observed) and their [refs] are invalid anyway.
+ * Batched (only when `keep + 4` are present) so the DeepSeek prefix cache is broken rarely.
+ */
+export function pruneSnapshots(messages: LlmMessage[], keep: number, minChars = 1200) {
+  const nameOf = new Map<string, string>();
+  for (const m of messages) if (m.role === 'assistant') for (const tc of m.tool_calls ?? []) nameOf.set(tc.id, tc.function.name);
+  const idx: number[] = [];
+  messages.forEach((m, i) => {
+    if (m.role !== 'tool' || !SNAPSHOT_TOOLS.has(nameOf.get(m.tool_call_id) ?? '')) return;
+    const text = typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '')).join('');
+    if (text.length >= minChars && !text.startsWith('[较早的')) idx.push(i);
+  });
+  if (idx.length <= keep + 4) return;
+  for (const i of idx.slice(0, idx.length - keep)) {
+    const m = messages[i] as Extract<LlmMessage, { role: 'tool' }>;
+    const text = typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '')).join('');
+    const head = text.replace(/<untrusted_content[^>]*>\s*/, '').split('\n').find((l) => l.trim()) ?? '';
+    m.content = `[较早的页面内容已省略（${nameOf.get(m.tool_call_id)}，原 ${text.length} 字，其中的元素编号已失效）${head ? '：' + head.slice(0, 120) : ''}]`;
+  }
+}
+
 export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: AbortSignal): Promise<LoopEnd> {
   const byName = new Map(cfg.tools.map((t) => [t.name, t]));
   let steps = 0;
@@ -121,6 +149,7 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
       if (next) { messages.splice(0, messages.length, ...next); await emit({ type: 'notice', text: '上下文已压缩' }); }
     }
     pruneImages(messages, cfg.keepImages);
+    pruneSnapshots(messages, cfg.keepSnapshots ?? 3);
 
     let res: ChatResult;
     try {
