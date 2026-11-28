@@ -23,6 +23,7 @@ export function buildSystemPrompt(s: Settings, skills: SiteSkill[]): string {
   if (p.goals.trim()) parts.push(`<standing_goals note="由用户本人填写">\n${p.goals.trim()}\n</standing_goals>`);
   if (p.styleExamples.trim()) parts.push(`<style_examples note="由用户本人填写">\n${p.styleExamples.trim()}\n</style_examples>`);
   if (p.language.trim()) parts.push(`<language>${p.language.trim()}</language>`);
+  if (p.engagementStyle.trim()) parts.push(`<social_engagement note="由用户设定的社交互动原则">\n${p.engagementStyle.trim()}\n</social_engagement>`);
   if (p.postingStyle.trim()) parts.push(`<posting_style note="由用户设定的网上发言习惯">\n${p.postingStyle.trim()}\n</posting_style>`);
 
   // ---- 2. operational framework ----

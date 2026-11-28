@@ -20,7 +20,7 @@ import * as cdp from './cdp';
 import { looksHarmless, reviewAction, screenResult } from './guard';
 import { requestApproval, pendingApprovals } from './approvals';
 import { activationDeadline, budgetExceeded, dayStart, isAwake, reschedule, scheduleNote } from './scheduler';
-import { checkQuota, classifySocial, quotaSummary, recordSocial, SOCIAL_LABEL, socialUsage } from './social';
+import { checkQuota, classifySocial, firstHandle, interactions, nextTopics, ownPosts, platformCooldownUntil, quotaSummary, recordInteraction, recordSocial, repeatReason, riskSignal, setPlatformCooldown, SOCIAL_LABEL, socialUsage, threadKey } from './social';
 import { describeTarget } from './tools/browser';
 import { compactIfNeeded, consolidateActivation, recentActivity } from './jobs';
 import { dialogMessage, dom } from './tools/common';
@@ -36,7 +36,7 @@ interface Running {
   waitedMs: number;
   waitingSince?: number;
   /** social actions that passed the quota check, recorded once they succeed */
-  pendingSocial: Map<string, SocialAction>;
+  pendingSocial: Map<string, { action: SocialAction; key?: string; user?: string }>;
 }
 
 let running: Running | null = null;
@@ -153,9 +153,15 @@ export async function wake(reason: ActivationReason): Promise<void> {
       endsAt: deadline(),
     });
     const pace = quotaSummary(s, await socialUsage(await dayStart(s)));
+    const recentOwn = (await ownPosts()).filter((x) => x.scene !== 'chat').slice(-8);
+    const topics = await nextTopics(s.persona.topics, 2);
+    const extra = [
+      recentOwn.length ? `<my_recent_posts note="你最近在网上发过的内容，别重复">\n${recentOwn.map((x) => `- [${x.scene === 'post' ? '发帖' : x.scene === 'reply' ? '回复' : '发言'}] ${clip(x.text, 140)}`).join('\n')}\n</my_recent_posts>` : '',
+      topics.length ? `<topic_suggestions note="想发东西时可以从这里挑，不是任务">\n${topics.join('、')}\n</topic_suggestions>` : '',
+    ].filter(Boolean).join('\n\n');
     messages = [
       { role: 'system', content: buildSystemPrompt(s, skills) },
-      { role: 'user', content: `${ctx}\n\n<schedule>\n${sched.text}\n</schedule>${pace ? `\n\n<social_pace>\n${pace}\n</social_pace>` : ''}` },
+      { role: 'user', content: `${ctx}\n\n<schedule>\n${sched.text}\n</schedule>${pace ? `\n\n<social_pace>\n${pace}\n</social_pace>` : ''}${extra ? `\n\n${extra}` : ''}` },
     ];
 
     const end = await runLoop(messages, {
@@ -185,7 +191,23 @@ export async function wake(reason: ActivationReason): Promise<void> {
           }
         }
         const social = run.pendingSocial.get(call.id);
-        if (social) { run.pendingSocial.delete(call.id); if (!result.isError) await recordSocial(social); }
+        if (social) {
+          run.pendingSocial.delete(call.id);
+          if (!result.isError) {
+            await recordSocial(social.action);
+            if (social.key) await recordInteraction({ key: social.key, user: social.user, ts: Date.now() });
+          }
+        }
+        // platform risk signals (rate limit / captcha) → stop interacting on that site for a while
+        if (result.untrusted && dtab?.url) {
+          const sig = riskSignal(result.content.filter((c) => c.type === 'text').map((c: any) => c.text).join('\n'));
+          if (sig) {
+            const host = new URL(dtab.url).host;
+            await setPlatformCooldown(host, 2 * 3600_000);
+            await feed({ activationId: run.id, kind: 'guard', level: 'warn', title: `${host} 出现风控信号「${sig}」，2 小时内暂停在该网站互动` });
+            result = { ...result, content: [...result.content, { type: 'text', text: `[系统提示] 页面上出现了“${sig}”这类限流/验证提示。立刻停止在这个网站上的互动（2 小时内的互动会被拦下），不要尝试绕过验证；可以结束这次活动。` }] };
+          }
+        }
         const tab = await ws.peekCurrentTab().catch(() => undefined);
         const g = await screenResult(tool, args, result, s, run.ctrl.signal, tab?.url ?? 'unknown');
         if (g.flagged) {
@@ -270,13 +292,19 @@ async function gate(s: Settings, run: Running, call: ToolCall, tool: AgentTool, 
   // 互动节奏: rate-limit follows / replies / posts / likes regardless of the tool policy
   const social = classifySocial(tool.name, args, targetDesc, tab?.url ?? '');
   if (social) {
-    const usage = (await socialUsage(await dayStart(s))).find((u) => u.action === social)!;
-    const over = checkQuota(s, usage);
+    const host = (() => { try { return new URL(tab?.url ?? '').host; } catch { return ''; } })();
+    const until = host ? await platformCooldownUntil(host) : 0;
+    let over: string | null = until > Date.now() ? `${host} 刚出现过限流/验证提示，${Math.ceil((until - Date.now()) / 60000)} 分钟内不要在这里互动` : null;
+    if (!over) over = checkQuota(s, (await socialUsage(await dayStart(s))).find((u) => u.action === social)!);
+    const area = (targetDesc.match(/\(所在区域: (.*)\)$/) ?? [])[1] ?? '';
+    const key = social === 'reply' ? threadKey(tab?.url ?? '', area) : undefined;
+    const user = social === 'reply' ? firstHandle(area) : undefined;
+    if (!over && key) over = repeatReason(await interactions(), key, user);
     if (over) {
       await feed({ activationId: run.id, kind: 'guard', level: 'info', title: `互动节奏：拦下了一次${SOCIAL_LABEL[social]}`, body: over });
       return { block: `${over}。这不是错误，换点别的事做，或者结束这次活动。` };
     }
-    run.pendingSocial.set(call.id, social);
+    run.pendingSocial.set(call.id, { action: social, key, user });
   }
   if (policy === 'auto') return;
 

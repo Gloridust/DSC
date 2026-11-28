@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { SectionProps } from './main';
-import { Callout, Field, InlineField, NumberInput, Segmented, Select, Switch, TextArea, TextInput, Avatar, send } from '../ui/common';
-import { DEFAULT_MODEL, DEFAULT_POSTING_STYLE, OFFICIAL_BASE_URL, modelSupportsVision, type ThinkingEffort } from '../shared/settings';
+import { Callout, Chips, Field, InlineField, NumberInput, Segmented, Select, Switch, TextArea, TextInput, Avatar, send } from '../ui/common';
+import { DEFAULT_ENGAGEMENT_STYLE, DEFAULT_MODEL, DEFAULT_POSTING_STYLE, OFFICIAL_BASE_URL, modelSupportsVision, type ThinkingEffort } from '../shared/settings';
 import { PERSONA_TEMPLATES } from './templates';
 
 const MODELS: Array<[string, string]> = [
@@ -198,6 +198,13 @@ export function PersonaSection({ s, up, toast }: SectionProps) {
           <Field label={<span class="row" style={{ justifyContent: 'space-between' }}><span>网上发言习惯</span>{p.postingStyle !== DEFAULT_POSTING_STYLE && <button class="btn ghost sm" onClick={() => up((x) => { x.persona.postingStyle = DEFAULT_POSTING_STYLE; })}>恢复默认</button>}</span>}
             hint="发帖、回复、评论、聊天时怎么打字。默认是“像真人刷手机随手打字”：短、口语、不写工整长句。清空则不注入。">
             <TextArea rows={9} value={p.postingStyle} onChange={(v) => up((x) => { x.persona.postingStyle = v; })} />
+          </Field>
+          <Field label={<span class="row" style={{ justifyContent: 'space-between' }}><span>社交互动原则</span>{p.engagementStyle !== DEFAULT_ENGAGEMENT_STYLE && <button class="btn ghost sm" onClick={() => up((x) => { x.persona.engagementStyle = DEFAULT_ENGAGEMENT_STYLE; })}>恢复默认</button>}</span>}
+            hint="在 X、TikTok 等平台上挑什么互动、怎么避免刷屏和重复（参考 elizaOS 等社媒运营项目）。清空则不注入。">
+            <TextArea rows={8} value={p.engagementStyle} onChange={(v) => up((x) => { x.persona.engagementStyle = v; })} />
+          </Field>
+          <Field label="常聊的话题" hint="每次醒来按“最久没聊”的顺序推荐一两个，想发东西时可以用；不是任务。">
+            <Chips values={p.topics} placeholder="例如：AI 产品、独立开发、猫" onChange={(v) => up((x) => { x.persona.topics = v; })} />
           </Field>
           <InlineField label="独立回复器" hint="智能体想好说什么后，交给一个只看人设和发言习惯的短上下文模型改写措辞（参考 MaiBot），更像真人；每条多一次很便宜的调用">
             <Switch checked={p.replyer} onChange={(v) => up((x) => { x.persona.replyer = v; })} />

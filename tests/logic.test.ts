@@ -128,7 +128,7 @@ import { DEFAULT_SETTINGS } from '../src/shared/settings';
 
 test('v1 settings migrate to loose defaults, but keep user-customised values', () => {
   const s = mergeSettings({ version: 1, budget: { maxActivationsPerDay: 48, maxTokensPerDay: 5_000_000, maxCostPerDay: 3 }, schedule: { maxStepsPerActivation: 40, maxMinutesPerActivation: 20 } });
-  assert.equal(s.version, 2);
+  assert.equal(s.version, 3);
   assert.equal(s.budget.maxActivationsPerDay, 0);
   assert.equal(s.budget.maxTokensPerDay, 0);
   assert.equal(s.budget.maxCostPerDay, 3); // user changed it → kept
@@ -183,7 +183,8 @@ test('checkQuota: per-day, per-hour and min gap', () => {
   assert.match(checkQuota(s, { action: 'reply', hour: 3, day: 3 }, now)!, /小时/);
   assert.match(checkQuota(s, { action: 'reply', hour: 0, day: 1, lastTs: now - 60_000 }, now)!, /等/);
   assert.equal(checkQuota(s, { action: 'reply', hour: 0, day: 1, lastTs: now - 3600_000 }, now), null);
-  assert.equal(checkQuota(s, { action: 'like', hour: 99, day: 999 }, now), null); // unlimited by default
+  assert.match(checkQuota(s, { action: 'like', hour: 0, day: 80 }, now)!, /今天/); // likes capped by default (bot signal on X)
+  assert.equal(checkQuota(s, { action: 'chat', hour: 99, day: 999 }, now), null); // private chat unlimited
   s.social.enabled = false;
   assert.equal(checkQuota(s, { action: 'follow', hour: 9, day: 9 }, now), null);
 });
@@ -238,4 +239,38 @@ test('replyer rewrite safety and scene detection', () => {
   assert.equal(sceneOf('https://x.com/a/status/123', '[2] textbox "Post text"'), 'reply');
   assert.equal(sceneOf('https://x.com/home', '[2] textbox "Post text"'), 'post');
   assert.equal(sceneOf('https://www.tiktok.com/@a/video/123', '[2] textbox "Add comment..."'), 'reply');
+});
+
+import { similarity, mostSimilar, threadKey, firstHandle, repeatReason, riskSignal } from '../src/background/social';
+
+test('similarity catches near-duplicate posts', () => {
+  assert.ok(similarity('benchmark 不如 commit 数真实', 'commit 数比 benchmark 更真实') > 0.5);
+  assert.ok(similarity('今天的猫好可爱', 'datasette 的图表思路很对') < 0.1);
+  const r = mostSimilar('one person one weekend builds win', [{ ts: 1, scene: 'post', url: '', text: 'the best products are one person one weekend builds' }]);
+  assert.ok(r.score > 0.4);
+});
+
+test('thread keys, handles and repeat rules', () => {
+  assert.equal(threadKey('https://x.com/karpathy/status/123?s=20', ''), 'https://x.com/karpathy/status/123');
+  assert.equal(threadKey('https://x.com/home', 'Karpathy @karpathy USA Civ'), threadKey('https://x.com/home', 'Karpathy @karpathy USA Civ'));
+  assert.equal(firstHandle('Andrej Karpathy @karpathy · 2h'), 'karpathy');
+  const now = 1_800_000_000_000;
+  const log = [{ key: 'k1', user: 'a', ts: now - 3600_000 }, { key: 'k2', user: 'a', ts: now - 7200_000 }];
+  assert.match(repeatReason(log, 'k1', 'b', now)!, /已经回复过/);
+  assert.match(repeatReason(log, 'k3', 'a', now)!, /两次/);
+  assert.equal(repeatReason(log, 'k3', 'c', now), null);
+  assert.equal(repeatReason([{ key: 'k1', ts: now - 2 * 86400_000 }], 'k1', undefined, now), null);
+});
+
+test('platform risk signals', () => {
+  assert.ok(riskSignal('Rate limit exceeded. Try again later.'));
+  assert.ok(riskSignal('操作过于频繁，请稍后再试'));
+  assert.equal(riskSignal('今天天气不错'), null);
+});
+
+test('v2 → v3: unlimited likes get a modest default, custom values kept', () => {
+  const a = mergeSettings({ version: 2, social: { limits: { like: { perHour: 0, perDay: 0 } } } });
+  assert.deepEqual(a.social.limits.like, { perHour: 15, perDay: 80 });
+  const b = mergeSettings({ version: 2, social: { limits: { like: { perHour: 5, perDay: 0 } } } });
+  assert.deepEqual(b.social.limits.like, { perHour: 5, perDay: 0 });
 });

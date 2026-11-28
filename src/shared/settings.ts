@@ -51,6 +51,10 @@ export interface PersonaSettings {
   replyer: boolean;
   /** max weighted length of a single typed message (CJK=1, latin=0.5); 0 = unlimited. Over → agent rewrites */
   maxTypedChars: number;
+  /** how to pick what to engage with on social platforms. User-editable; injected as its own section. */
+  engagementStyle: string;
+  /** topics the persona usually talks about; one or two are suggested per activation, least-recently first */
+  topics: string[];
 }
 
 /** chat = private messages (Telegram / DMs), counted apart from public replies */
@@ -293,6 +297,17 @@ export const DEFAULT_POSTING_STYLE = `在网上发东西（发帖、回复、评
 - 跟熟人聊天宁可连发两三条短消息，也不要一大段
 - 不编造经历和数据`;
 
+export const DEFAULT_ENGAGEMENT_STYLE = `在社交平台上活动时，你是一个真实网友，不是营销号：
+- 拿不准就不互动，宁可少也别烦人。大多数内容只是看看、停一会儿，然后划走
+- 选择顺序：只看不动 → 偶尔点赞 → 有具体想法才回复 → 只有能补充新角度时才引用转发
+- 只和你真正感兴趣、有话可说的内容互动；广告、引战、堆标签和链接的、搬运的，一律跳过
+- 别人 @你 或回复你的，优先看、优先回；对方明显结束话题或很冷淡，就停
+- 回复要接住对方说的具体那一点：同意、反驳、补充自己的经历都行，别空泛地说“说得好”
+- 同一个人、同一条帖子别反复出手；已经回过的不再回
+- 发自己的帖子前先看看【我最近发过的内容】，换个角度、换个话题、换种说法，别重复同一个观点
+- 不放链接、不带货、不引流
+- 遇到“操作太频繁”、验证码、异常弹窗，立刻停手，结束这次活动`;
+
 export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 
 export function newBlock(partial: Partial<ScheduleBlock> = {}): ScheduleBlock {
@@ -314,7 +329,7 @@ export function newBlock(partial: Partial<ScheduleBlock> = {}): ScheduleBlock {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  version: 2,
+  version: 3,
   onboarded: false,
   paused: true,
   model: {
@@ -345,6 +360,8 @@ export const DEFAULT_SETTINGS: Settings = {
     humanizeTyped: true,
     replyer: true,
     maxTypedChars: 140,
+    engagementStyle: DEFAULT_ENGAGEMENT_STYLE,
+    topics: [],
   },
   social: {
     enabled: true,
@@ -352,7 +369,7 @@ export const DEFAULT_SETTINGS: Settings = {
       follow: { perHour: 1, perDay: 3 },
       reply: { perHour: 3, perDay: 15 },
       post: { perHour: 2, perDay: 6 },
-      like: { perHour: 0, perDay: 0 },
+      like: { perHour: 15, perDay: 80 },
       chat: { perHour: 0, perDay: 0 },
     },
     minGapMin: { follow: 30, reply: 8, post: 30, like: 0, chat: 0 },
@@ -461,6 +478,11 @@ function migrate(s: Settings, fromVersion: number): Settings {
       const sec = (s as any)[a];
       if (sec && sec[b] === oldV) sec[b] = newV;
     }
+  }
+  if (fromVersion < 3) {
+    // likes on X are a classic bot signal: unlimited → modest default (only if the user never set it)
+    const like = s.social?.limits?.like;
+    if (like && like.perHour === 0 && like.perDay === 0) s.social.limits.like = { perHour: 15, perDay: 80 };
   }
   s.version = DEFAULT_SETTINGS.version;
   return s;

@@ -8,7 +8,8 @@ import { dialogMessage, dom, domainBlocked, fail, sleep, text, withImage } from 
 import { clip } from '../../shared/text';
 import { humanizeText, isVerbatimField, visualLength } from '../../shared/humanize';
 import { polish } from '../replyer';
-import { sceneOf } from '../social';
+import { mostSimilar, ownPosts, recordOwnPost, sceneOf } from '../social';
+import type { SocialAction } from '../../shared/settings';
 
 const lastShotScale = new Map<number, number>();
 
@@ -329,6 +330,8 @@ export const browserTools: AgentTool[] = [
       const s = await loadSettings();
       const target = await describeTarget(t.id!, p);
       let note = '';
+      let scene: SocialAction | 'other' = 'other';
+      let publicText = false;
       if (!isVerbatimField(target)) {
         if (s.persona.replyer) {
           const area = (target.match(/\(所在区域: (.*)\)$/) ?? [])[1] ?? '';
@@ -344,6 +347,16 @@ export const browserTools: AgentTool[] = [
           const h = humanizeText(p.text);
           if (h !== p.text) { note += `（已自动去掉句末句号/套话）`; p = { ...p, text: h }; }
         }
+        // don't repeat yourself in public
+        scene = sceneOf(t.url ?? '', target) ?? 'other';
+        if (scene !== 'chat' && visualLength(p.text) >= 8) {
+          const recent = (await ownPosts()).filter((x) => x.scene !== 'chat').slice(-15);
+          const sim = mostSimilar(p.text, recent);
+          if (sim.score > 0.5 && sim.post) {
+            return fail(`这句和你之前发过的太像了（${Math.round(sim.score * 100)}% 相似）：「${clip(sim.post.text, 80)}」。换个角度或换个说法，或者干脆不发。`);
+          }
+        }
+        publicText = true;
       }
       if (p.ref) {
         const pt = await pointForRef(t.id!, p.ref);
@@ -354,6 +367,7 @@ export const browserTools: AgentTool[] = [
       }
       await cdp.typeText(t.id!, p.text);
       if (p.submit) { await sleep(250); await cdp.pressKey(t.id!, 'Enter'); }
+      if (publicText) await recordOwnPost({ ts: Date.now(), scene, url: t.url ?? '', text: p.text });
       return afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}${note}`);
     },
   },
