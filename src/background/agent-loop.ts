@@ -110,7 +110,7 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
 
     // nudge to wrap up near the limits
     const minsLeft = (cfg.deadline() - Date.now()) / 60000;
-    if (!wrapNudged && (steps >= cfg.maxSteps - 3 || minsLeft < 1.5)) {
+    if (!wrapNudged && ((Number.isFinite(cfg.maxSteps) && steps >= cfg.maxSteps - 3) || minsLeft < 1.5)) {
       wrapNudged = true;
       messages.push({ role: 'user', content: '[系统提示] 本次活动的步数/时间快用完了。请尽快收尾：保存需要记住的事，然后调用 end_activation（或 finish_block）。' });
       await emit({ type: 'notice', text: '已提醒智能体收尾' });

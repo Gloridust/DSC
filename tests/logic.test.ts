@@ -122,3 +122,38 @@ test('vision compatibility', () => {
 test('normPath sanitises', () => {
   assert.equal(normPath('saved//x/../y/a:b.jpg'), '/saved/y/a_b.jpg');
 });
+
+import { activationDeadline } from '../src/background/scheduler';
+import { DEFAULT_SETTINGS } from '../src/shared/settings';
+
+test('v1 settings migrate to loose defaults, but keep user-customised values', () => {
+  const s = mergeSettings({ version: 1, budget: { maxActivationsPerDay: 48, maxTokensPerDay: 5_000_000, maxCostPerDay: 3 }, schedule: { maxStepsPerActivation: 40, maxMinutesPerActivation: 20 } });
+  assert.equal(s.version, 2);
+  assert.equal(s.budget.maxActivationsPerDay, 0);
+  assert.equal(s.budget.maxTokensPerDay, 0);
+  assert.equal(s.budget.maxCostPerDay, 3); // user changed it → kept
+  assert.equal(s.schedule.maxStepsPerActivation, 0);
+  assert.equal(s.schedule.maxMinutesPerActivation, 20); // user changed it → kept
+});
+
+test('fresh defaults are unlimited budgets', () => {
+  const s = mergeSettings(undefined);
+  assert.equal(s.budget.maxCostPerDay, 0);
+  assert.equal(s.budget.maxTokensPerDay, 0);
+  assert.equal(s.budget.maxActivationsPerDay, 0);
+  assert.equal(s.schedule.maxStepsPerActivation, 0);
+  assert.equal(s.schedule.maxMinutesPerActivation, 0);
+});
+
+test('activation deadline: unlimited → block hard end for scheduled, safety net for chats', () => {
+  const s = structuredClone(DEFAULT_SETTINGS);
+  const t0 = 1_000_000_000_000;
+  const hardEnd = t0 + 90 * 60_000;
+  assert.equal(activationDeadline(s, { type: 'schedule' }, t0, hardEnd, () => 0)(), hardEnd);
+  assert.equal(activationDeadline(s, { type: 'user' }, t0, hardEnd, () => 0)(), t0 + 2 * 3600_000);
+  // block nearly over: still at least 5 minutes
+  assert.equal(activationDeadline(s, { type: 'self' }, t0, t0 + 60_000, () => 0)(), t0 + 5 * 60_000);
+  // explicit limit wins when shorter; approval wait time is excluded
+  s.schedule.maxMinutesPerActivation = 10;
+  assert.equal(activationDeadline(s, { type: 'schedule' }, t0, hardEnd, () => 30_000)(), t0 + 10 * 60_000 + 30_000);
+});

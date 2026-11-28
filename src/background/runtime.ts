@@ -19,7 +19,7 @@ import * as ws from './workspace';
 import * as cdp from './cdp';
 import { looksHarmless, reviewAction, screenResult } from './guard';
 import { requestApproval, pendingApprovals } from './approvals';
-import { budgetExceeded, isAwake, reschedule, scheduleNote } from './scheduler';
+import { activationDeadline, budgetExceeded, isAwake, reschedule, scheduleNote } from './scheduler';
 import { compactIfNeeded, consolidateActivation, recentActivity } from './jobs';
 import { dom } from './tools/common';
 import { thumbnail } from './images';
@@ -99,10 +99,12 @@ export async function wake(reason: ActivationReason): Promise<void> {
   const run: Running = { id: uid('act_'), ctrl: new AbortController(), steering: [], consumedChatIds: [], waitedMs: 0 };
   running = run;
   const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}), 20_000);
-  const startedAtMs = Date.now();
+  // deadline is set once the schedule context is known; the loop wraps up gracefully at the deadline,
+  // this timer is only the hard backstop (deadline + 2 min) and pauses while the user is deciding
+  let deadline = () => Infinity;
   const hardTimer = setInterval(() => {
-    if (run.waitingSince) return; // never cut off while the user is deciding
-    if (Date.now() - startedAtMs - run.waitedMs > (s.schedule.maxMinutesPerActivation + 2) * 60_000) { run.stopReason = '超过单次活动时长上限'; run.ctrl.abort(); }
+    if (run.waitingSince) return;
+    if (Date.now() > deadline() + 2 * 60_000) { run.stopReason = '超过单次活动时长上限'; run.ctrl.abort(); }
   }, 10_000);
   let messages: LlmMessage[] = [];
   let endSummary: string | undefined;
@@ -121,6 +123,7 @@ export async function wake(reason: ActivationReason): Promise<void> {
 
     // ---- schedule context & workspace ----
     const sched = await scheduleNote(s);
+    deadline = activationDeadline(s, reason, startedAt, sched.occ?.hardEnd, () => run.waitedMs);
     const homeTabs = [...s.tools.homeTabs, ...(sched.firstInBlock && sched.occ ? sched.occ.block.homeTabs : [])];
     try { await ws.prepare(homeTabs); } catch (e) { await feed({ activationId: run.id, kind: 'error', title: '打开主页失败', body: String((e as Error).message) }); }
 
@@ -142,7 +145,7 @@ export async function wake(reason: ActivationReason): Promise<void> {
       pinnedKnowledge: await pinnedKnowledge(4000),
       tabs: await ws.agentTabs(),
       maxSteps: s.schedule.maxStepsPerActivation,
-      maxMinutes: s.schedule.maxMinutesPerActivation,
+      endsAt: deadline(),
     });
     messages = [
       { role: 'system', content: buildSystemPrompt(s, skills) },
@@ -151,8 +154,8 @@ export async function wake(reason: ActivationReason): Promise<void> {
 
     const end = await runLoop(messages, {
       tools,
-      maxSteps: s.schedule.maxStepsPerActivation,
-      deadline: () => startedAt + run.waitedMs + s.schedule.maxMinutesPerActivation * 60_000,
+      maxSteps: s.schedule.maxStepsPerActivation > 0 ? s.schedule.maxStepsPerActivation : Infinity,
+      deadline,
       keepImages: s.tools.keepImages,
       llm: async (msgs, signal) => {
         const r = await chat(s.model, { messages: msgs, tools: toolSpecs(tools), signal });

@@ -4,6 +4,7 @@
  * Uses chrome.alarms so it survives service-worker shutdowns.
  */
 import type { Settings, ScheduleBlock } from '../shared/settings';
+import type { ActivationReason } from '../shared/types';
 import { kvGet, kvSet, loadSettings } from '../shared/db';
 import { hmToMin, tzOf, zonedParts } from '../shared/text';
 import { getState, getToday, setState } from './state';
@@ -304,3 +305,19 @@ export async function scheduleNote(s: Settings, now = Date.now()): Promise<{ tex
   if (nb) lines.push(`之后的时段: 「${nb.block.name}」约 ${fmt(nb.start)}。`);
   return { text: lines.join('\n'), occ: o, firstInBlock: first };
 }
+
+// ---------------- activation deadline ----------------
+
+/** when an activation must wrap up. 0 limits = unlimited, but scheduled activations still end at
+ * their block's hard end, and activations with no bound at all get a 2-hour safety net. */
+const SAFETY_NET_MS = 2 * 3600_000;
+export function activationDeadline(s: Settings, reason: ActivationReason, startedAt: number, blockHardEnd: number | undefined, waited: () => number): () => number {
+  return () => {
+    let t = s.schedule.maxMinutesPerActivation > 0 ? startedAt + s.schedule.maxMinutesPerActivation * 60_000 : Infinity;
+    // user / routine / trigger / manual activations are not cut short by the block end
+    if ((reason.type === 'schedule' || reason.type === 'self') && blockHardEnd) t = Math.min(t, Math.max(blockHardEnd, startedAt + 5 * 60_000));
+    if (t === Infinity) t = startedAt + SAFETY_NET_MS;
+    return t + waited();
+  };
+}
+

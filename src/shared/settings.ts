@@ -116,9 +116,9 @@ export interface ScheduleSettings {
   routinesIgnoreSleep: boolean;
   routines: Routine[];
   triggers: TitleTrigger[];
-  /** max agent steps (LLM calls) per activation */
+  /** max agent steps (LLM calls) per activation; 0 = unlimited */
   maxStepsPerActivation: number;
-  /** hard wall-clock limit per activation */
+  /** wall-clock limit per activation in minutes; 0 = unlimited (bounded by the block's hard end) */
   maxMinutesPerActivation: number;
   /** what to do with the agent's tabs after an activation */
   tabPolicy: 'keep' | 'close-new' ;
@@ -274,7 +274,7 @@ export function newBlock(partial: Partial<ScheduleBlock> = {}): ScheduleBlock {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  version: 1,
+  version: 2,
   onboarded: false,
   paused: true,
   model: {
@@ -284,13 +284,13 @@ export const DEFAULT_SETTINGS: Settings = {
     model: DEFAULT_MODEL,
     thinking: 'high',
     temperature: 1.0,
-    maxOutputTokens: 16000,
+    maxOutputTokens: 32000,
     guardModel: DEFAULT_MODEL,
     guardThinking: 'none',
     extraHeaders: '',
     userId: '',
     requestTimeoutSec: 180,
-    maxRetries: 3,
+    maxRetries: 5,
   },
   persona: {
     name: '',
@@ -311,14 +311,14 @@ export const DEFAULT_SETTINGS: Settings = {
     intervalMinMin: 30,
     intervalMaxMin: 90,
     allowSelfSchedule: true,
-    selfWakeMinMin: 5,
+    selfWakeMinMin: 1,
     selfWakeWhileAsleep: false,
     wakeOnUserChat: true,
     routinesIgnoreSleep: true,
     routines: [],
     triggers: [],
-    maxStepsPerActivation: 40,
-    maxMinutesPerActivation: 15,
+    maxStepsPerActivation: 0,
+    maxMinutesPerActivation: 0,
     tabPolicy: 'keep',
     workspace: 'window',
     backgroundWindow: true,
@@ -333,7 +333,7 @@ export const DEFAULT_SETTINGS: Settings = {
     screenshotQuality: 60,
     screenshotMaxWidth: 1280,
     autoScreenshot: false,
-    keepImages: 3,
+    keepImages: 6,
     allowNotifications: true,
   },
   safety: {
@@ -346,7 +346,7 @@ export const DEFAULT_SETTINGS: Settings = {
     fastPathClicks: true,
     rules:
       '- 不允许任何付款、转账、购买、充值、打赏。\n- 不允许输入或泄露密码、验证码、API Key、身份证号、银行卡号。\n- 不允许修改账号设置、隐私设置、登录状态（如退出登录、改密码）。\n- 不允许删除账号、删除聊天记录或已发布的内容。\n- 不允许向陌生人发送用户的私人信息。',
-    approvalTimeoutMin: 30,
+    approvalTimeoutMin: 60,
     onApprovalTimeout: 'deny',
     guardMinChars: 200,
     pauseAfterBlocks: 3,
@@ -354,10 +354,10 @@ export const DEFAULT_SETTINGS: Settings = {
   memory: {
     enabled: true,
     coreLimit: 4000,
-    recallK: 8,
+    recallK: 10,
     autoSummarize: true,
     reflectionTime: '23:50',
-    compactAtTokens: 120000,
+    compactAtTokens: 300000,
     keepRecentMessages: 12,
     recencyHalfLifeDays: 7,
     embedBaseUrl: '',
@@ -365,20 +365,53 @@ export const DEFAULT_SETTINGS: Settings = {
     embedModel: '',
   },
   budget: {
-    maxActivationsPerDay: 48,
-    maxTokensPerDay: 5_000_000,
-    maxCostPerDay: 1,
+    maxActivationsPerDay: 0,
+    maxTokensPerDay: 0,
+    maxCostPerDay: 0,
     preferOffPeak: false,
   },
   ui: {
     notifyOnAgentMessage: true,
     showThoughts: true,
-    logRetentionDays: 14,
+    logRetentionDays: 30,
   },
 };
 
+/**
+ * v1 → v2: limits loosened. Values still equal to the old v1 defaults (i.e. the user never changed
+ * them) move to the new defaults; anything the user customised is kept.
+ */
+const V1_DEFAULTS: Array<[string, unknown, unknown]> = [
+  ['model.maxOutputTokens', 16000, 32000],
+  ['model.maxRetries', 3, 5],
+  ['schedule.selfWakeMinMin', 5, 1],
+  ['schedule.maxStepsPerActivation', 40, 0],
+  ['schedule.maxMinutesPerActivation', 15, 0],
+  ['tools.keepImages', 3, 6],
+  ['safety.approvalTimeoutMin', 30, 60],
+  ['memory.recallK', 8, 10],
+  ['memory.compactAtTokens', 120000, 300000],
+  ['budget.maxActivationsPerDay', 48, 0],
+  ['budget.maxTokensPerDay', 5_000_000, 0],
+  ['budget.maxCostPerDay', 1, 0],
+  ['ui.logRetentionDays', 14, 30],
+];
+
+function migrate(s: Settings, fromVersion: number): Settings {
+  if (fromVersion < 2) {
+    for (const [path, oldV, newV] of V1_DEFAULTS) {
+      const [a, b] = path.split('.');
+      const sec = (s as any)[a];
+      if (sec && sec[b] === oldV) sec[b] = newV;
+    }
+  }
+  s.version = DEFAULT_SETTINGS.version;
+  return s;
+}
+
 /** deep merge stored settings over defaults so new fields get defaults after upgrades */
 export function mergeSettings(stored: unknown): Settings {
+  const fromVersion = typeof (stored as any)?.version === 'number' ? (stored as any).version : DEFAULT_SETTINGS.version;
   const merge = (base: any, over: any): any => {
     if (Array.isArray(base)) return Array.isArray(over) ? over : base;
     if (base && typeof base === 'object') {
@@ -390,7 +423,7 @@ export function mergeSettings(stored: unknown): Settings {
     }
     return over === undefined ? base : over;
   };
-  return merge(DEFAULT_SETTINGS, stored);
+  return migrate(merge(DEFAULT_SETTINGS, stored), fromVersion);
 }
 
 export function effectiveBaseUrl(m: ModelSettings): string {

@@ -185,11 +185,11 @@ export function ScheduleSection({ s, up }: SectionProps) {
       <section class="section">
         <div class="section-title">单次活动</div>
         <div class="card">
-          <InlineField label="最多步数" hint="一步 = 一次模型调用">
-            <NumberInput value={sc.maxStepsPerActivation} min={3} max={300} onChange={(v) => up((x) => { x.schedule.maxStepsPerActivation = v; })} />
+          <InlineField label="最多步数" hint="一步 = 一次模型调用；0 = 不限">
+            <NumberInput value={sc.maxStepsPerActivation} min={0} max={2000} onChange={(v) => up((x) => { x.schedule.maxStepsPerActivation = v; })} />
           </InlineField>
-          <InlineField label="最长时长">
-            <NumberInput value={sc.maxMinutesPerActivation} min={1} max={120} suffix="分钟" onChange={(v) => up((x) => { x.schedule.maxMinutesPerActivation = v; })} />
+          <InlineField label="最长时长" hint="0 = 不限：例行活动最晚到时段的硬截止，其他情况最长 2 小时">
+            <NumberInput value={sc.maxMinutesPerActivation} min={0} max={600} suffix="分钟" onChange={(v) => up((x) => { x.schedule.maxMinutesPerActivation = v; })} />
           </InlineField>
           <InlineField label="工作区" hint="智能体在哪里打开网页">
             <Segmented value={sc.workspace} options={[['window', '独立窗口'], ['group', '当前窗口的标签组']]} onChange={(v) => up((x) => { x.schedule.workspace = v; })} />
