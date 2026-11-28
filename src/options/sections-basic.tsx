@@ -209,6 +209,12 @@ export function PersonaSection({ s, up, toast }: SectionProps) {
           <InlineField label="独立回复器" hint="智能体想好说什么后，交给一个只看人设和发言习惯的短上下文模型改写措辞（参考 MaiBot），更像真人；每条多一次很便宜的调用">
             <Switch checked={p.replyer} onChange={(v) => up((x) => { x.persona.replyer = v; })} />
           </InlineField>
+          <InlineField label="学习平台说话方式" hint="从读到的真实评论里总结各平台的口头禅和梗，只作为回复器的措辞参考（已过滤链接、账号、指令类内容；可在“记忆”页查看删除）">
+            <Switch checked={p.learnExpressions} onChange={(v) => up((x) => { x.persona.learnExpressions = v; })} />
+          </InlineField>
+          <InlineField label="私聊分条发送" hint="在 Telegram 等私聊里，多行的话拆成几条短消息，按打字速度停顿着发">
+            <Switch checked={p.splitChatMessages} onChange={(v) => up((x) => { x.persona.splitChatMessages = v; })} />
+          </InlineField>
           <InlineField label="发送前自动清理" hint="去掉句末句号、“作为AI”“希望对你有帮助”之类的套话和 Markdown（搜索框等不受影响）">
             <Switch checked={p.humanizeTyped} onChange={(v) => up((x) => { x.persona.humanizeTyped = v; })} />
           </InlineField>

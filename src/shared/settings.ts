@@ -55,6 +55,10 @@ export interface PersonaSettings {
   engagementStyle: string;
   /** topics the persona usually talks about; one or two are suggested per activation, least-recently first */
   topics: string[];
+  /** learn platform phrasing habits from comments the agent reads (feeds the replyer only) */
+  learnExpressions: boolean;
+  /** in private chats, send a multi-line message as several short messages with typing pauses */
+  splitChatMessages: boolean;
 }
 
 /** chat = private messages (Telegram / DMs), counted apart from public replies */
@@ -379,6 +383,8 @@ export const DEFAULT_SETTINGS: Settings = {
     maxTypedChars: 140,
     engagementStyle: DEFAULT_ENGAGEMENT_STYLE,
     topics: [],
+    learnExpressions: true,
+    splitChatMessages: true,
   },
   social: {
     enabled: true,

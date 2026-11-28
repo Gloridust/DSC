@@ -108,6 +108,7 @@ function App() {
         <div class="stat"><span class="stat-value">{state?.today.activations ?? 0}</span><span class="stat-label">今日活动</span></div>
         <div class="stat"><span class="stat-value">{fmtTokens((state?.today.promptTokens ?? 0) + (state?.today.completionTokens ?? 0))}</span><span class="stat-label">tokens</span></div>
         <div class="stat"><span class="stat-value">${fmtCost(state?.today.costUsd ?? 0)}</span><span class="stat-label">费用</span></div>
+        <div class="stat" title="今天输入 token 中命中 DeepSeek 前缀缓存的比例（命中部分便宜约 50 倍）"><span class="stat-value">{state?.today.promptTokens ? `${Math.round((state.today.cacheHitTokens / state.today.promptTokens) * 100)}%` : '—'}</span><span class="stat-label">缓存命中</span></div>
         <div class="stat"><span class="stat-value">{state?.today.blocked ?? 0}</span><span class="stat-label">拦截</span></div>
       </footer>
       {toast}

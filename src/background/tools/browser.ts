@@ -6,12 +6,29 @@ import * as ws from '../workspace';
 import { normalizeImage } from '../images';
 import { dialogMessage, dom, domainBlocked, fail, sleep, text, withImage } from './common';
 import { clip } from '../../shared/text';
-import { humanizeText, isVerbatimField, visualLength } from '../../shared/humanize';
+import { humanizeText, isVerbatimField, splitBubbles, visualLength } from '../../shared/humanize';
 import { polish } from '../replyer';
 import { mostSimilar, ownPosts, recordOwnPost, sceneOf } from '../social';
 import type { SocialAction } from '../../shared/settings';
 
 const lastShotScale = new Map<number, number>();
+
+/**
+ * Last text returned per tab+tool. Re-reading an unchanged page returns a one-liner instead of the
+ * whole dump again: saves tokens without rewriting history (keeps the prefix cache intact).
+ */
+const lastRead = new Map<string, { hash: number; at: number }>();
+function textHash(t: string): number {
+  let h = 0;
+  for (let i = 0; i < t.length; i++) h = (Math.imul(31, h) + t.charCodeAt(i)) | 0;
+  return h;
+}
+function unchanged(key: string, body: string): boolean {
+  const h = textHash(body);
+  const prev = lastRead.get(key);
+  lastRead.set(key, { hash: h, at: Date.now() });
+  return !!prev && prev.hash === h && Date.now() - prev.at < 30 * 60_000;
+}
 
 /** describe what a click/type would hit — by ref, or by screenshot coordinates */
 export async function describeTarget(tabId: number, args: any): Promise<string> {
@@ -179,8 +196,11 @@ export const browserTools: AgentTool[] = [
     async execute(_id, p: { mode?: 'full' | 'interactive'; whole_page?: boolean; root_ref?: number; tab_id?: number }) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
-      const snap = await dom<any>(t.id!, 'snapshot', { mode: p.mode ?? 'full', viewportOnly: !p.whole_page, rootRef: p.root_ref, maxChars: 14000 });
+      const snap = await dom<any>(t.id!, 'snapshot', { mode: p.mode ?? 'full', viewportOnly: !p.whole_page, rootRef: p.root_ref, maxChars: 10000 });
       if (!snap) return fail('无法读取该页面（可能是受限页面）');
+      if (unchanged(`read:${t.id}:${p.mode ?? 'full'}:${p.whole_page ? 1 : 0}:${p.root_ref ?? ''}`, snap.url + snap.text)) {
+        return text(`[tab ${t.id}] ${snap.title}\n页面内容和你上次读取时完全一样，没有变化（元素编号仍然有效）。要看画面可以 screenshot，想看更多就 scroll。`);
+      }
       const sc = snap.scroll;
       const pos = sc.maxY > 0 ? `滚动位置 ${sc.y}/${sc.maxY}px（${Math.round((sc.y / Math.max(1, sc.maxY)) * 100)}%）` : '页面无需滚动';
       return text(`[tab ${t.id}] ${snap.title}\n${snap.url}\n${pos}\n---\n${snap.text || '（视口内没有可读内容）'}`, { untrusted: true });
@@ -197,6 +217,7 @@ export const browserTools: AgentTool[] = [
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
       const r = await dom<any>(t.id!, 'pageText', Math.min(p.max_chars ?? 15000, 40000));
+      if (unchanged(`text:${t.id}`, r.url + r.text)) return text(`${r.title}\n正文和你上次提取时完全一样，没有变化。`);
       return text(`${r.title}\n${r.url}\n---\n${r.text}`, { untrusted: true });
     },
   },
@@ -335,7 +356,8 @@ export const browserTools: AgentTool[] = [
       if (!isVerbatimField(target)) {
         if (s.persona.replyer) {
           const area = (target.match(/\(所在区域: (.*)\)$/) ?? [])[1] ?? '';
-          const r = await polish(s, p.text, { kind: sceneOf(t.url ?? '', target), area, signal: ctx.signal });
+          const host = (() => { try { return new URL(t.url ?? '').hostname.replace(/^www\./, ''); } catch { return ''; } })();
+          const r = await polish(s, p.text, { kind: sceneOf(t.url ?? '', target), area, host, signal: ctx.signal });
           if (r.changed) { note += `（回复器改写为：「${clip(r.text, 80)}」）`; p = { ...p, text: r.text }; }
           else if (r.note) note += `（${r.note}）`;
         }
@@ -365,8 +387,20 @@ export const browserTools: AgentTool[] = [
         await dom(t.id!, 'focus', p.ref);
         if (p.clear) await dom(t.id!, 'clearValue', p.ref);
       }
-      await cdp.typeText(t.id!, p.text);
-      if (p.submit) { await sleep(250); await cdp.pressKey(t.id!, 'Enter'); }
+      const bubbles = scene === 'chat' && p.submit && s.persona.splitChatMessages ? splitBubbles(p.text) : [p.text];
+      if (bubbles.length > 1) {
+        // like a person texting: several short messages, each typed and sent with a natural pause
+        for (let i = 0; i < bubbles.length; i++) {
+          if (i > 0) await sleep(Math.min(8000, 700 + bubbles[i].length * 180 + Math.random() * 1500));
+          await cdp.typeText(t.id!, bubbles[i]);
+          await sleep(250);
+          await cdp.pressKey(t.id!, 'Enter');
+        }
+        note += `（分成 ${bubbles.length} 条发送）`;
+      } else {
+        await cdp.typeText(t.id!, p.text);
+        if (p.submit) { await sleep(250); await cdp.pressKey(t.id!, 'Enter'); }
+      }
       if (publicText) await recordOwnPost({ ts: Date.now(), scene, url: t.url ?? '', text: p.text });
       return afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}${note}`);
     },

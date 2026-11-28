@@ -23,7 +23,7 @@ import { requestApproval, pendingApprovals } from './approvals';
 import { activationDeadline, budgetExceeded, dayStart, isAwake, reschedule, scheduleNote } from './scheduler';
 import { initiativeBlock, initiativeLog, recordInitiative, checkQuota, classifySocial, firstHandle, interactions, nextTopics, ownPosts, platformCooldownUntil, quotaSummary, recordInteraction, recordSocial, repeatReason, riskSignal, setPlatformCooldown, SOCIAL_LABEL, socialUsage, threadKey } from './social';
 import { describeTarget } from './tools/browser';
-import { compactIfNeeded, consolidateActivation, recentActivity } from './jobs';
+import { compactIfNeeded, consolidateActivation, learnExpressions, recentActivity } from './jobs';
 import { dialogMessage, dom } from './tools/common';
 import { thumbnail } from './images';
 
@@ -181,8 +181,6 @@ export async function wake(reason: ActivationReason): Promise<void> {
       tools,
       maxSteps: s.schedule.maxStepsPerActivation > 0 ? s.schedule.maxStepsPerActivation : Infinity,
       deadline,
-      keepImages: s.tools.keepImages,
-      keepSnapshots: s.tools.keepSnapshots,
       llm: async (msgs, signal) => {
         const r = await chat(s.model, { messages: msgs, tools: toolSpecs(tools), signal });
         await bumpToday({ promptTokens: r.usage.prompt_tokens, completionTokens: r.usage.completion_tokens, cacheHitTokens: r.usage.prompt_cache_hit_tokens ?? 0, costUsd: r.costUsd });
@@ -277,6 +275,7 @@ export async function wake(reason: ActivationReason): Promise<void> {
       await ws.cleanup(s.schedule.tabPolicy, s.tools.homeTabs).catch(() => {});
       await cdp.detachAll().catch(() => {});
       const summary = messages.length > 2 ? await consolidateActivation(messages, endSummary, REASON_TEXT[reason.type]) : endSummary ?? '';
+      if (messages.length > 2) await learnExpressions(messages).catch(() => 0);
       const sched = await scheduleNote(s).catch(() => null);
       await setState({ status: st.lastError && endReason.startsWith('出错') ? 'error' : 'idle', activationId: undefined, lastActivationAt: Date.now(), lastBlockKey: sched?.occ?.key ?? st.lastBlockKey, consecutiveBlocks: 0 });
       await feed({ activationId: run.id, kind: 'activation', title: `休息了 · ${endReason} · ${Math.round((Date.now() - startedAt) / 1000)}s`, body: summary || undefined, level: endReason.startsWith('出错') ? 'danger' : 'ok' });

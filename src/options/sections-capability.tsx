@@ -121,7 +121,7 @@ export function ToolsSection({ s, up }: SectionProps) {
           <InlineField label="截图最大宽度">
             <NumberInput value={s.tools.screenshotMaxWidth} min={480} max={2400} step={80} suffix="px" onChange={(v) => up((x) => { x.tools.screenshotMaxWidth = v; })} />
           </InlineField>
-          <InlineField label="上下文中保留的图片数" hint="更早的截图会被移除以节省 token">
+          <InlineField label="上下文中保留的图片数" hint="上下文快满需要压缩时，只保留最近这么多张截图（平时不删，以免击穿缓存）">
             <NumberInput value={s.tools.keepImages} min={1} max={20} onChange={(v) => up((x) => { x.tools.keepImages = v; })} />
           </InlineField>
           <InlineField label="自动处理“离开网站？”弹窗" hint="智能体离开页面时浏览器弹出的确认框，自动选择离开（未发送的草稿会丢失）">
@@ -130,7 +130,7 @@ export function ToolsSection({ s, up }: SectionProps) {
           <InlineField label="自动关闭网页提示框（alert）" hint="内容会告诉智能体；确认框（confirm）和输入框（prompt）始终交给智能体判断">
             <Switch checked={s.tools.autoAlertDialogs} onChange={(v) => up((x) => { x.tools.autoAlertDialogs = v; })} />
           </InlineField>
-          <InlineField label="上下文中保留的页面快照数" hint="更早的读页结果只留一行摘要：省 token、反应更快，也避免用到失效的元素编号">
+          <InlineField label="上下文中保留的页面快照数" hint="上下文快满需要压缩时，更早的读页结果只留一行摘要（平时不删，以免击穿缓存）">
             <NumberInput value={s.tools.keepSnapshots} min={1} max={30} onChange={(v) => up((x) => { x.tools.keepSnapshots = v; })} />
           </InlineField>
           <InlineField label="允许发送桌面通知">

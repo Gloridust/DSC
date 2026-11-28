@@ -29,9 +29,6 @@ export interface LoopConfig {
   maxSteps: number;
   /** epoch ms; a function so time spent waiting for the user can be excluded */
   deadline: () => number;
-  keepImages: number;
-  /** how many recent page snapshots to keep verbatim (older ones become one-line stubs) */
-  keepSnapshots?: number;
   beforeToolCall?: (call: ToolCall, tool: AgentTool, args: any, messages: LlmMessage[]) => Promise<{ block?: string } | void>;
   afterToolCall?: (call: ToolCall, tool: AgentTool, args: any, result: ToolResultContent) => Promise<ToolResultContent>;
   drainSteering?: () => LlmMessage[];
@@ -82,9 +79,9 @@ function countImages(messages: LlmMessage[]): number {
 }
 
 /** replace all but the newest `keep` images with a placeholder (batched, to limit prefix-cache breaks) */
-export function pruneImages(messages: LlmMessage[], keep: number) {
+export function pruneImages(messages: LlmMessage[], keep: number, force = false) {
   const total = countImages(messages);
-  if (total <= keep + 3) return;
+  if (total <= keep || (!force && total <= keep + 3)) return;
   let toRemove = total - keep;
   for (const m of messages) {
     if (toRemove <= 0) break;
@@ -102,10 +99,10 @@ const SNAPSHOT_TOOLS = new Set(['read_page', 'get_text', 'find', 'run_js', 'fs_r
 
 /**
  * Replace all but the newest `keep` bulky page snapshots with a one-line stub. Stale snapshots are
- * the main source of context growth (~70K tokens/step observed) and their [refs] are invalid anyway.
- * Batched (only when `keep + 4` are present) so the DeepSeek prefix cache is broken rarely.
+ * the main source of context growth and their [refs] are invalid anyway. Only called at compaction
+ * time (see runLoop) so the prefix cache is broken once, not every step.
  */
-export function pruneSnapshots(messages: LlmMessage[], keep: number, minChars = 1200) {
+export function pruneSnapshots(messages: LlmMessage[], keep: number, minChars = 1200, force = false) {
   const nameOf = new Map<string, string>();
   for (const m of messages) if (m.role === 'assistant') for (const tc of m.tool_calls ?? []) nameOf.set(tc.id, tc.function.name);
   const idx: number[] = [];
@@ -114,7 +111,7 @@ export function pruneSnapshots(messages: LlmMessage[], keep: number, minChars = 
     const text = typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '')).join('');
     if (text.length >= minChars && !text.startsWith('[较早的')) idx.push(i);
   });
-  if (idx.length <= keep + 4) return;
+  if (idx.length <= keep || (!force && idx.length <= keep + 4)) return;
   for (const i of idx.slice(0, idx.length - keep)) {
     const m = messages[i] as Extract<LlmMessage, { role: 'tool' }>;
     const text = typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '')).join('');
@@ -148,8 +145,9 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
       const next = await cfg.compact(messages, signal);
       if (next) { messages.splice(0, messages.length, ...next); await emit({ type: 'notice', text: '上下文已压缩' }); }
     }
-    pruneImages(messages, cfg.keepImages);
-    pruneSnapshots(messages, cfg.keepSnapshots ?? 3);
+    // NOTE: history is append-only between compactions. Rewriting old messages (e.g. dropping stale
+    // screenshots/snapshots every step) would break DeepSeek's prefix cache, and cache hits are ~50x
+    // cheaper than misses — so trimming only happens inside cfg.compact, when we rewrite anyway.
 
     let res: ChatResult;
     try {

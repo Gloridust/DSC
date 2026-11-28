@@ -38,3 +38,11 @@ export function visualLength(t: string): number {
 export function isVerbatimField(targetDesc: string): boolean {
   return /(search|搜索|查找|url|网址|地址|email|邮箱|password|密码|code|代码|验证码|username|用户名)/i.test(targetDesc.split(' (所在区域')[0]);
 }
+
+/** split a chat message into at most `max` bubbles on line breaks (extra lines merge into the last) */
+export function splitBubbles(text: string, max = 4): string[] {
+  const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length <= 1) return [text];
+  if (lines.length <= max) return lines;
+  return [...lines.slice(0, max - 1), lines.slice(max - 1).join(' ')];
+}

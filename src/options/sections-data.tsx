@@ -7,6 +7,7 @@ import { createCard, getCoreBlocks, KIND_LABEL, setCoreBlock } from '../shared/m
 import { addDoc, deleteDoc, docText, listDocs, updateDoc } from '../shared/knowledge';
 import { DEFAULT_SETTINGS, mergeSettings } from '../shared/settings';
 import { formatSize, listFiles } from '../shared/files';
+import { loadBook, removeExpression, type ExpressionBook } from '../shared/expressions';
 
 // ---------------- memory ----------------
 
@@ -46,6 +47,8 @@ export function MemorySection({ s, up, toast }: SectionProps) {
           </div>
         </div>
       </section>
+
+      <ExpressionBookView />
 
       <section class="section">
         <div class="section-title">记忆机制</div>
@@ -304,3 +307,31 @@ export function DataSection({ s, up, toast }: SectionProps) {
   );
 }
 
+
+function ExpressionBookView() {
+  const [book, setBook] = useState<ExpressionBook>({});
+  const reload = () => loadBook().then(setBook);
+  useEffect(() => { void reload(); }, []);
+  const hosts = Object.keys(book);
+  return (
+    <section class="section">
+      <div class="section-title">已学到的网络表达（{hosts.reduce((n, h) => n + book[h].length, 0)} 条）</div>
+      {!hosts.length ? <div class="empty small">还没有。智能体在 X、TikTok 等平台刷到评论后会慢慢学会。</div> : (
+        <div class="list">
+          {hosts.map((h) => (
+            <div class="list-item" style={{ display: 'block' }}>
+              <div class="small muted" style={{ marginBottom: '6px' }}>{h}</div>
+              <div class="chips">
+                {book[h].map((e) => (
+                  <span class="chip" title={e.when}>{e.when} → {e.say}
+                    <button type="button" class="x" aria-label="删除" onClick={async () => { await removeExpression(h, e.say); void reload(); }}>×</button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
