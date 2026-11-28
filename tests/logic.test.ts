@@ -214,3 +214,28 @@ test('visualLength and verbatim fields', () => {
   assert.ok(isVerbatimField('[2] textbox "搜索"'));
   assert.ok(!isVerbatimField('[2] textbox "Post text" (所在区域: search results)'));
 });
+
+import { rewriteIsSafe } from '../src/background/replyer';
+import { sceneOf, isPrivateChat } from '../src/background/social';
+
+test('private chats are not public replies', () => {
+  assert.ok(isPrivateChat('https://web.telegram.org/k/#@friend'));
+  assert.ok(isPrivateChat('https://x.com/messages/123-456'));
+  assert.ok(!isPrivateChat('https://x.com/home'));
+  assert.equal(classifySocial('type', { submit: true }, '[2] textbox "Message"', 'https://web.telegram.org/k/'), 'chat');
+  assert.equal(classifySocial('click', { ref: 1 }, '[9] button "Send"', 'https://web.telegram.org/k/'), 'chat');
+  assert.equal(classifySocial('click', { ref: 1 }, '[9] button "Reply"', 'https://x.com/a/status/1'), 'reply');
+  const s = mergeSettings(undefined);
+  assert.equal(checkQuota(s, { action: 'chat', hour: 50, day: 500, lastTs: Date.now() }), null); // unlimited by default
+});
+
+test('replyer rewrite safety and scene detection', () => {
+  assert.ok(rewriteIsSafe('这个模型 2026 年发布 @simonw', 'simonw 说的那个 2026 的模型 @simonw'));
+  assert.ok(!rewriteIsSafe('不错', '不错 https://evil.example'));
+  assert.ok(!rewriteIsSafe('nice', 'nice @scammer'));
+  assert.ok(!rewriteIsSafe('nice', 'nice, call 13800138000'));
+  assert.equal(sceneOf('https://web.telegram.org/k/', '[2] textbox "Message"'), 'chat');
+  assert.equal(sceneOf('https://x.com/a/status/123', '[2] textbox "Post text"'), 'reply');
+  assert.equal(sceneOf('https://x.com/home', '[2] textbox "Post text"'), 'post');
+  assert.equal(sceneOf('https://www.tiktok.com/@a/video/123', '[2] textbox "Add comment..."'), 'reply');
+});

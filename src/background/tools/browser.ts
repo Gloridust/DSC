@@ -7,6 +7,8 @@ import { normalizeImage } from '../images';
 import { dialogMessage, dom, domainBlocked, fail, sleep, text, withImage } from './common';
 import { clip } from '../../shared/text';
 import { humanizeText, isVerbatimField, visualLength } from '../../shared/humanize';
+import { polish } from '../replyer';
+import { sceneOf } from '../social';
 
 const lastShotScale = new Map<number, number>();
 
@@ -320,7 +322,7 @@ export const browserTools: AgentTool[] = [
       required: ['text'],
     },
     summarize: (p) => `${p.submit ? '输入并发送' : '输入'}「${clip(String(p.text ?? ''), 80)}」${p.ref ? ` 到 [${p.ref}]` : ''}`,
-    async execute(_id, p: { ref?: number; text: string; clear?: boolean; submit?: boolean; tab_id?: number }) {
+    async execute(_id, p: { ref?: number; text: string; clear?: boolean; submit?: boolean; tab_id?: number }, ctx) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
       // public text (posts / replies / chats) gets the human-style treatment; search boxes etc. stay verbatim
@@ -328,13 +330,19 @@ export const browserTools: AgentTool[] = [
       const target = await describeTarget(t.id!, p);
       let note = '';
       if (!isVerbatimField(target)) {
+        if (s.persona.replyer) {
+          const area = (target.match(/\(所在区域: (.*)\)$/) ?? [])[1] ?? '';
+          const r = await polish(s, p.text, { kind: sceneOf(t.url ?? '', target), area, signal: ctx.signal });
+          if (r.changed) { note += `（回复器改写为：「${clip(r.text, 80)}」）`; p = { ...p, text: r.text }; }
+          else if (r.note) note += `（${r.note}）`;
+        }
         const max = s.persona.maxTypedChars;
         if (max > 0 && visualLength(p.text) > max) {
           return fail(`太长了（约 ${visualLength(p.text)} 字，上限 ${max}）。真人在网上不会打这么长，重新写一句更短更随意的（不要只是截断）。`);
         }
         if (s.persona.humanizeTyped) {
           const h = humanizeText(p.text);
-          if (h !== p.text) { note = `（已自动去掉句末句号/套话：「${clip(h, 60)}」）`; p = { ...p, text: h }; }
+          if (h !== p.text) { note += `（已自动去掉句末句号/套话）`; p = { ...p, text: h }; }
         }
       }
       if (p.ref) {

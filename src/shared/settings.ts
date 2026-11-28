@@ -47,11 +47,14 @@ export interface PersonaSettings {
   postingStyle: string;
   /** clean typed text before sending: trailing 。, AI-tone phrases, markdown */
   humanizeTyped: boolean;
+  /** rewrite public text / chat messages with a separate short-context "replyer" call (MaiBot-style) */
+  replyer: boolean;
   /** max weighted length of a single typed message (CJK=1, latin=0.5); 0 = unlimited. Over → agent rewrites */
   maxTypedChars: number;
 }
 
-export type SocialAction = 'follow' | 'reply' | 'post' | 'like';
+/** chat = private messages (Telegram / DMs), counted apart from public replies */
+export type SocialAction = 'follow' | 'reply' | 'post' | 'like' | 'chat';
 
 export interface RateLimit { perHour: number; perDay: number }
 
@@ -340,6 +343,7 @@ export const DEFAULT_SETTINGS: Settings = {
     goals: '',
     postingStyle: DEFAULT_POSTING_STYLE,
     humanizeTyped: true,
+    replyer: true,
     maxTypedChars: 140,
   },
   social: {
@@ -349,8 +353,9 @@ export const DEFAULT_SETTINGS: Settings = {
       reply: { perHour: 3, perDay: 15 },
       post: { perHour: 2, perDay: 6 },
       like: { perHour: 0, perDay: 0 },
+      chat: { perHour: 0, perDay: 0 },
     },
-    minGapMin: { follow: 30, reply: 8, post: 30, like: 0 },
+    minGapMin: { follow: 30, reply: 8, post: 30, like: 0, chat: 0 },
   },
   schedule: {
     enabled: true,

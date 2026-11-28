@@ -199,6 +199,9 @@ export function PersonaSection({ s, up, toast }: SectionProps) {
             hint="发帖、回复、评论、聊天时怎么打字。默认是“像真人刷手机随手打字”：短、口语、不写工整长句。清空则不注入。">
             <TextArea rows={9} value={p.postingStyle} onChange={(v) => up((x) => { x.persona.postingStyle = v; })} />
           </Field>
+          <InlineField label="独立回复器" hint="智能体想好说什么后，交给一个只看人设和发言习惯的短上下文模型改写措辞（参考 MaiBot），更像真人；每条多一次很便宜的调用">
+            <Switch checked={p.replyer} onChange={(v) => up((x) => { x.persona.replyer = v; })} />
+          </InlineField>
           <InlineField label="发送前自动清理" hint="去掉句末句号、“作为AI”“希望对你有帮助”之类的套话和 Markdown（搜索框等不受影响）">
             <Switch checked={p.humanizeTyped} onChange={(v) => up((x) => { x.persona.humanizeTyped = v; })} />
           </InlineField>

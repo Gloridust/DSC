@@ -6,7 +6,13 @@
 import type { SocialAction, Settings } from '../shared/settings';
 import { kvGet, kvSet } from '../shared/db';
 
-export const SOCIAL_LABEL: Record<SocialAction, string> = { follow: '关注', reply: '回复/评论', post: '发帖', like: '点赞' };
+export const SOCIAL_LABEL: Record<SocialAction, string> = { follow: '关注', reply: '回复/评论', post: '发帖', like: '点赞', chat: '私聊消息' };
+
+/** private messaging surfaces: Telegram/WhatsApp/Discord/Messenger web, X/Instagram DMs */
+export function isPrivateChat(url: string): boolean {
+  return /^https?:\/\/([^/]*\.)?(web\.telegram\.org|web\.whatsapp\.com|discord\.com\/channels\/@me|messenger\.com)/i.test(url) ||
+    /^https?:\/\/([^/]*\.)?(x|twitter)\.com\/(messages|i\/chat)/i.test(url) || /instagram\.com\/direct\//i.test(url) || /tiktok\.com\/messages/i.test(url);
+}
 
 /** the element's own label (strip "(所在区域: …)" context and the "[n] role" prefix) */
 function labelOf(desc: string): string {
@@ -25,6 +31,13 @@ function labelOf(desc: string): string {
  *  - typing with submit=true into a comment / message box counts as reply
  */
 export function classifySocial(tool: string, args: any, targetDesc: string, url = ''): SocialAction | null {
+  const a = classifyRaw(tool, args, targetDesc, url);
+  // sending something inside a private chat is a chat message, not a public reply/post
+  if ((a === 'reply' || a === 'post') && isPrivateChat(url)) return 'chat';
+  return a;
+}
+
+function classifyRaw(tool: string, args: any, targetDesc: string, url: string): SocialAction | null {
   const label = labelOf(targetDesc || '');
   const l = label.toLowerCase();
   if (tool === 'click') {
@@ -35,6 +48,7 @@ export function classifySocial(tool: string, args: any, targetDesc: string, url 
     if (/^(\d[\d.,kKmM万]*\s+likes?\.\s*)?like$/i.test(l) || /^(赞|点赞|喜欢)$/.test(label)) return 'like';
     if (/replies?\.\s*reply$/i.test(l) || /\d/.test(label)) return null; // opens composer / counters
     if (/^(reply|回复|评论|发送评论|发表评论|comment|post reply)$/i.test(label)) return 'reply';
+    if (/^(send|发送)$/i.test(label)) return isPrivateChat(url) ? 'chat' : 'reply';
     if (/^(post|post all|tweet|发帖|发布|发推|发表)$/i.test(label)) {
       // on X a "Post" button inside a status page reply box is a reply
       return /\/status\/\d+/.test(url) ? 'reply' : 'post';
@@ -101,4 +115,13 @@ export function quotaSummary(s: Settings, usage: SocialUsage[]): string {
     })
     .filter(Boolean);
   return parts.length ? `互动节奏（用户设定的上限，超出会被拦下；不必用满）:\n${parts.join('\n')}` : '';
+}
+
+/** what kind of writing is happening in this text box (for the replyer's scene) */
+export function sceneOf(url: string, targetDesc: string): SocialAction | null {
+  if (isPrivateChat(url)) return 'chat';
+  const own = targetDesc.split(' (所在区域')[0];
+  if (/(comment|评论|reply|回复)/i.test(own) || /\/status\/\d+/.test(url) || /\/video\/\d+/.test(url)) return 'reply';
+  if (/(post text|what('|’)s happening|what is happening|有什么新鲜事|发帖|分享你的想法|tweet)/i.test(own)) return 'post';
+  return null;
 }
