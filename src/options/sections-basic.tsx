@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { SectionProps } from './main';
-import { Callout, Field, InlineField, NumberInput, Segmented, Select, Switch, TextArea, TextInput, Avatar, send } from '../ui/common';
-import { DEFAULT_MODEL, DEFAULT_POSTING_STYLE, OFFICIAL_BASE_URL, modelSupportsVision, type ThinkingEffort } from '../shared/settings';
+import { Callout, Chips, Field, InlineField, NumberInput, Segmented, Select, Switch, TextArea, TextInput, Avatar, send } from '../ui/common';
+import { DEFAULT_ENGAGEMENT_STYLE, DEFAULT_MODEL, DEFAULT_POSTING_STYLE, OFFICIAL_BASE_URL, modelSupportsVision, type ThinkingEffort } from '../shared/settings';
 import { PERSONA_TEMPLATES } from './templates';
 
 const MODELS: Array<[string, string]> = [
@@ -199,6 +199,27 @@ export function PersonaSection({ s, up, toast }: SectionProps) {
             hint="发帖、回复、评论、聊天时怎么打字。默认是“像真人刷手机随手打字”：短、口语、不写工整长句。清空则不注入。">
             <TextArea rows={9} value={p.postingStyle} onChange={(v) => up((x) => { x.persona.postingStyle = v; })} />
           </Field>
+          <Field label={<span class="row" style={{ justifyContent: 'space-between' }}><span>社交互动原则</span>{p.engagementStyle !== DEFAULT_ENGAGEMENT_STYLE && <button class="btn ghost sm" onClick={() => up((x) => { x.persona.engagementStyle = DEFAULT_ENGAGEMENT_STYLE; })}>恢复默认</button>}</span>}
+            hint="在 X、TikTok 等平台上挑什么互动、怎么避免刷屏和重复（参考 elizaOS 等社媒运营项目）。清空则不注入。">
+            <TextArea rows={8} value={p.engagementStyle} onChange={(v) => up((x) => { x.persona.engagementStyle = v; })} />
+          </Field>
+          <Field label="常聊的话题" hint="每次醒来按“最久没聊”的顺序推荐一两个，想发东西时可以用；不是任务。">
+            <Chips values={p.topics} placeholder="例如：AI 产品、独立开发、猫" onChange={(v) => up((x) => { x.persona.topics = v; })} />
+          </Field>
+          <InlineField label="独立回复器" hint="智能体想好说什么后，交给一个只看人设和发言习惯的短上下文模型改写措辞（参考 MaiBot），更像真人；每条多一次很便宜的调用">
+            <Switch checked={p.replyer} onChange={(v) => up((x) => { x.persona.replyer = v; })} />
+          </InlineField>
+          {p.replyer && (
+            <InlineField label="让回复器否决不值得的公开回复" hint="拿不准、没什么可说、对方不是在跟你说话时就不回（参考 elizaOS“拿不准就忽略”）；回复你和私聊不受影响">
+              <Switch checked={p.replyerCanSkip} onChange={(v) => up((x) => { x.persona.replyerCanSkip = v; })} />
+            </InlineField>
+          )}
+          <InlineField label="学习平台说话方式" hint="从读到的真实评论里总结各平台的口头禅和梗，只作为回复器的措辞参考（已过滤链接、账号、指令类内容；可在“记忆”页查看删除）">
+            <Switch checked={p.learnExpressions} onChange={(v) => up((x) => { x.persona.learnExpressions = v; })} />
+          </InlineField>
+          <InlineField label="私聊分条发送" hint="在 Telegram 等私聊里，多行的话拆成几条短消息，按打字速度停顿着发">
+            <Switch checked={p.splitChatMessages} onChange={(v) => up((x) => { x.persona.splitChatMessages = v; })} />
+          </InlineField>
           <InlineField label="发送前自动清理" hint="去掉句末句号、“作为AI”“希望对你有帮助”之类的套话和 Markdown（搜索框等不受影响）">
             <Switch checked={p.humanizeTyped} onChange={(v) => up((x) => { x.persona.humanizeTyped = v; })} />
           </InlineField>

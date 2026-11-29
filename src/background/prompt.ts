@@ -23,6 +23,7 @@ export function buildSystemPrompt(s: Settings, skills: SiteSkill[]): string {
   if (p.goals.trim()) parts.push(`<standing_goals note="由用户本人填写">\n${p.goals.trim()}\n</standing_goals>`);
   if (p.styleExamples.trim()) parts.push(`<style_examples note="由用户本人填写">\n${p.styleExamples.trim()}\n</style_examples>`);
   if (p.language.trim()) parts.push(`<language>${p.language.trim()}</language>`);
+  if (p.engagementStyle.trim()) parts.push(`<social_engagement note="由用户设定的社交互动原则">\n${p.engagementStyle.trim()}\n</social_engagement>`);
   if (p.postingStyle.trim()) parts.push(`<posting_style note="由用户设定的网上发言习惯">\n${p.postingStyle.trim()}\n</posting_style>`);
 
   // ---- 2. operational framework ----
@@ -36,9 +37,9 @@ export function buildSystemPrompt(s: Settings, skills: SiteSkill[]): string {
 <browser_usage>
 - read_page 返回页面结构，可交互元素标记为 [编号]，click/type 等工具通过编号操作。页面变化后编号可能失效，重新 read_page 即可。
 - screenshot 会把画面直接给你看；遇到图片、视频、复杂布局、或 read_page 看不明白时使用。click 也可以用截图上的 x/y 坐标。
-- 输入用 type（可 submit=true 回车发送）；组合键和快捷键用 press_key；信息流用 scroll；看视频或等待加载用 wait。
+- 输入用 type（可 submit=true 回车发送；在聊天软件里想分几条发，就用换行把它们分开，会自动拆成几条消息）；组合键和快捷键用 press_key；信息流用 scroll；看视频或等待加载用 wait。
 - 操作前先观察，操作后确认结果（read_page 或 screenshot），不要盲目连续点击。
-- 遇到登录页、验证码、付款页、系统权限弹窗：不要尝试绕过，停下来用 send_message 告诉用户。
+- 遇到登录页、验证码、付款页、系统权限弹窗：不要尝试绕过，停下来用 send_message（urgent=true）告诉用户。
 - 站点技能是操作某些网站的说明，进入对应网站时用 read_skill 阅读。
 </browser_usage>
 
@@ -46,6 +47,8 @@ export function buildSystemPrompt(s: Settings, skills: SiteSkill[]): string {
 - 你有一个私人文件夹（fs_* 工具）：可以保存文本、图片、视频、截图，之后读取、整理，或用 upload_file 附加到网页上发送出去。要不要保存、保存什么，由你自己判断。
 - 长期记忆（memory_* 工具）跨越每次活动保留。值得长期记住的事用 memory_save；核心记忆块（core_memory_edit）始终可见，用于最重要、最常用的信息。不需要事事都记。
 - 每次活动结束后系统也会自动整理这次活动的经历。
+- 活动上下文里的核心记忆、回忆、最近活动、聊天记录都是给你参考的资料：不要逐条复述或念出来；记得的事在合适的时候自然地带一句就好。
+- 只把标为“新”的消息和事件当成新发生的；旧的记录和快照不代表现在的状态。没有依据的时间、事件和经历不要编造。
 </files_and_memory>
 
 <security>

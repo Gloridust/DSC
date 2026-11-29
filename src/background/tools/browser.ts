@@ -1,14 +1,19 @@
 /** Browser tools: tabs, page reading (snapshot/text/screenshot/images) and trusted input via CDP. */
-import type { AgentTool } from '../../shared/types';
+import type { AgentTool, ContentPart } from '../../shared/types';
 import { loadSettings } from '../../shared/db';
 import * as cdp from '../cdp';
 import * as ws from '../workspace';
 import { normalizeImage } from '../images';
-import { dom, domainBlocked, fail, sleep, text, withImage } from './common';
+import { dialogMessage, dom, domainBlocked, fail, sleep, text, withImage } from './common';
 import { clip } from '../../shared/text';
-import { humanizeText, isVerbatimField, visualLength } from '../../shared/humanize';
+import { readUnchanged } from '../../shared/readcache';
+import { humanizeText, isVerbatimField, splitBubbles, visualLength } from '../../shared/humanize';
+import { polish } from '../replyer';
+import { mostSimilar, ownPosts, recordOwnPost, sceneOf } from '../social';
+import type { Settings, SocialAction } from '../../shared/settings';
 
 const lastShotScale = new Map<number, number>();
+
 
 /** describe what a click/type would hit — by ref, or by screenshot coordinates */
 export async function describeTarget(tabId: number, args: any): Promise<string> {
@@ -40,6 +45,8 @@ async function guardCurrentUrl(t: chrome.tabs.Tab) {
 /** after an input action: short pause, then report url/title changes */
 async function afterAction(t: chrome.tabs.Tab, msg: string) {
   await sleep(700);
+  const d = cdp.pendingDialog(t.id!);
+  if (d && d.type !== 'beforeunload') return text(`${msg}\n${dialogMessage(d)}`, { untrusted: true });
   let now: chrome.tabs.Tab;
   try { now = await chrome.tabs.get(t.id!); } catch { return text(msg + '\n（标签页已关闭）'); }
   let extra = '';
@@ -63,6 +70,43 @@ async function pointForRef(tabId: number, ref: number) {
   const loc2 = await dom<any>(tabId, 'locate', ref);
   const r = (loc2?.ok ? loc2 : loc).rect;
   return { x: r.x + r.w / 2, y: r.y + Math.min(r.h / 2, 20), editable: loc.editable as boolean, tag: loc.tag as string };
+}
+
+export interface PreparedType { text: string; note: string; scene: SocialAction | 'other'; publicText: boolean; skip?: string; error?: string }
+
+/**
+ * Everything that may change what gets typed — replyer rewrite, cleanup, length cap, repeat check —
+ * happens here, *before* the safety review / user approval, so they judge the exact final text.
+ * Only posts, replies, comments and chat messages are touched; other fields are typed verbatim.
+ */
+export async function prepareTyped(s: Settings, t: chrome.tabs.Tab, p: { text: string }, target: string, signal: AbortSignal): Promise<PreparedType> {
+  const scene = isVerbatimField(target) ? null : sceneOf(t.url ?? '', target);
+  if (!scene) return { text: p.text, note: '', scene: 'other', publicText: false };
+  let txt = p.text;
+  let note = '';
+  if (s.persona.replyer) {
+    const area = (target.match(/\(所在区域: (.*)\)$/) ?? [])[1] ?? '';
+    const host = (() => { try { return new URL(t.url ?? '').hostname.replace(/^www\./, ''); } catch { return ''; } })();
+    const r = await polish(s, txt, { kind: scene, area, host, signal });
+    if (r.skip) return { text: txt, note, scene, publicText: false, skip: '回复器判断这条不太值得回（没什么具体可说，或对方并不是在跟你说话），这次就不回了，看看别的吧。没有输入任何内容。' };
+    if (r.changed) { note += `（回复器改写为：「${clip(r.text, 80)}」）`; txt = r.text; }
+    else if (r.note) note += `（${r.note}）`;
+  }
+  const max = s.persona.maxTypedChars;
+  if (max > 0 && visualLength(txt) > max) {
+    return { text: txt, note, scene, publicText: false, error: `太长了（约 ${visualLength(txt)} 字，上限 ${max}）。真人在网上不会打这么长，重新写一句更短更随意的（不要只是截断）。` };
+  }
+  if (s.persona.humanizeTyped) {
+    const h = humanizeText(txt);
+    if (h !== txt) { note += '（已自动去掉句末句号/套话）'; txt = h; }
+  }
+  if (scene !== 'chat' && visualLength(txt) >= 8) {
+    const sim = mostSimilar(txt, (await ownPosts()).filter((x) => x.scene !== 'chat').slice(-15));
+    if (sim.score > 0.5 && sim.post) {
+      return { text: txt, note, scene, publicText: false, error: `这句和你之前发过的太像了（${Math.round(sim.score * 100)}% 相似）：「${clip(sim.post.text, 80)}」。换个角度或换个说法，或者干脆不发。` };
+    }
+  }
+  return { text: txt, note, scene, publicText: true };
 }
 
 const refProp = { type: 'integer', description: '元素编号（来自 read_page / find 输出中的 [n]）' };
@@ -122,6 +166,7 @@ export const browserTools: AgentTool[] = [
     parameters: { type: 'object', properties: { tab_id: { type: 'integer' } }, required: ['tab_id'] },
     async execute(_id, p: { tab_id: number }) {
       if (!(await ws.isAgentTab(p.tab_id))) return fail('该标签页不在工作区中');
+      await cdp.attach(p.tab_id).catch(() => {});
       await ws.closeTab(p.tab_id);
       return text(`已关闭 tab ${p.tab_id}`);
     },
@@ -136,6 +181,7 @@ export const browserTools: AgentTool[] = [
     summarize: (p) => `导航到 ${p.url}`,
     async execute(_id, p: { url: string; tab_id?: number }) {
       const t = await tab(p.tab_id);
+      await cdp.attach(t.id!).catch(() => {}); // so a "Leave site?" dialog can be seen and handled
       const u = p.url.trim();
       if (u === 'back') await chrome.tabs.goBack(t.id!).catch(() => {});
       else if (u === 'forward') await chrome.tabs.goForward(t.id!).catch(() => {});
@@ -169,11 +215,14 @@ export const browserTools: AgentTool[] = [
       },
       required: [],
     },
-    async execute(_id, p: { mode?: 'full' | 'interactive'; whole_page?: boolean; root_ref?: number; tab_id?: number }) {
+    async execute(_id, p: { mode?: 'full' | 'interactive'; whole_page?: boolean; root_ref?: number; tab_id?: number }, ctx) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
-      const snap = await dom<any>(t.id!, 'snapshot', { mode: p.mode ?? 'full', viewportOnly: !p.whole_page, rootRef: p.root_ref, maxChars: 14000 });
+      const snap = await dom<any>(t.id!, 'snapshot', { mode: p.mode ?? 'full', viewportOnly: !p.whole_page, rootRef: p.root_ref, maxChars: 10000 });
       if (!snap) return fail('无法读取该页面（可能是受限页面）');
+      if (readUnchanged(ctx.activationId, `read:${t.id}:${p.mode ?? 'full'}:${p.whole_page ? 1 : 0}:${p.root_ref ?? ''}`, `${snap.docId}|${snap.url}|${snap.text}`)) {
+        return text(`[tab ${t.id}] ${snap.title}\n页面内容和你上次读取时完全一样，没有变化（元素编号仍然有效）。要看画面可以 screenshot，想看更多就 scroll。`, { untrusted: true });
+      }
       const sc = snap.scroll;
       const pos = sc.maxY > 0 ? `滚动位置 ${sc.y}/${sc.maxY}px（${Math.round((sc.y / Math.max(1, sc.maxY)) * 100)}%）` : '页面无需滚动';
       return text(`[tab ${t.id}] ${snap.title}\n${snap.url}\n${pos}\n---\n${snap.text || '（视口内没有可读内容）'}`, { untrusted: true });
@@ -186,10 +235,11 @@ export const browserTools: AgentTool[] = [
     risk: 'read',
     description: '提取当前页面的正文纯文本（适合阅读文章）。',
     parameters: { type: 'object', properties: { max_chars: { type: 'integer' }, tab_id: tabProp }, required: [] },
-    async execute(_id, p: { max_chars?: number; tab_id?: number }) {
+    async execute(_id, p: { max_chars?: number; tab_id?: number }, ctx) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
       const r = await dom<any>(t.id!, 'pageText', Math.min(p.max_chars ?? 15000, 40000));
+      if (readUnchanged(ctx.activationId, `text:${t.id}`, `${r.docId}|${r.url}|${r.text}`)) return text(`${r.title}\n正文和你上次提取时完全一样，没有变化。`, { untrusted: true });
       return text(`${r.title}\n${r.url}\n---\n${r.text}`, { untrusted: true });
     },
   },
@@ -311,28 +361,23 @@ export const browserTools: AgentTool[] = [
         text: { type: 'string' },
         clear: { type: 'boolean' },
         submit: { type: 'boolean' },
+        replying: { type: 'boolean', description: '在私聊里回复对方刚发来的消息时设为 true（不算主动找人）' },
         tab_id: tabProp,
       },
       required: ['text'],
     },
     summarize: (p) => `${p.submit ? '输入并发送' : '输入'}「${clip(String(p.text ?? ''), 80)}」${p.ref ? ` 到 [${p.ref}]` : ''}`,
-    async execute(_id, p: { ref?: number; text: string; clear?: boolean; submit?: boolean; tab_id?: number }) {
+    async execute(_id, p: { ref?: number; text: string; clear?: boolean; submit?: boolean; replying?: boolean; tab_id?: number }, ctx) {
       const t = await tab(p.tab_id);
       await guardCurrentUrl(t);
-      // public text (posts / replies / chats) gets the human-style treatment; search boxes etc. stay verbatim
       const s = await loadSettings();
-      const target = await describeTarget(t.id!, p);
-      let note = '';
-      if (!isVerbatimField(target)) {
-        const max = s.persona.maxTypedChars;
-        if (max > 0 && visualLength(p.text) > max) {
-          return fail(`太长了（约 ${visualLength(p.text)} 字，上限 ${max}）。真人在网上不会打这么长，重新写一句更短更随意的（不要只是截断）。`);
-        }
-        if (s.persona.humanizeTyped) {
-          const h = humanizeText(p.text);
-          if (h !== p.text) { note = `（已自动去掉句末句号/套话：「${clip(h, 60)}」）`; p = { ...p, text: h }; }
-        }
-      }
+      // normally prepared in the runtime gate (so review/approval sees the final text); fall back here
+      const prep: PreparedType = (p as any).__prepared ?? await prepareTyped(s, t, p, await describeTarget(t.id!, p), ctx.signal);
+      if (prep.skip) return text(prep.skip, { details: { soft: true } });
+      if (prep.error) return fail(prep.error, { details: { soft: true } });
+      p = { ...p, text: prep.text };
+      let note = prep.note;
+      const scene = prep.scene;
       if (p.ref) {
         const pt = await pointForRef(t.id!, p.ref);
         await cdp.click(t.id!, pt.x, pt.y);
@@ -340,9 +385,26 @@ export const browserTools: AgentTool[] = [
         await dom(t.id!, 'focus', p.ref);
         if (p.clear) await dom(t.id!, 'clearValue', p.ref);
       }
-      await cdp.typeText(t.id!, p.text);
-      if (p.submit) { await sleep(250); await cdp.pressKey(t.id!, 'Enter'); }
-      return afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}${note}`);
+      const bubbles = scene === 'chat' && p.submit && s.persona.splitChatMessages ? splitBubbles(p.text) : [p.text];
+      if (bubbles.length > 1) {
+        // like a person texting: several short messages, each typed and sent with a natural pause
+        for (let i = 0; i < bubbles.length; i++) {
+          if (i > 0) await sleep(Math.min(8000, 700 + bubbles[i].length * 180 + Math.random() * 1500));
+          await cdp.typeText(t.id!, bubbles[i]);
+          await sleep(250);
+          await cdp.pressKey(t.id!, 'Enter');
+        }
+        note += `（分成 ${bubbles.length} 条发送）`;
+      } else {
+        await cdp.typeText(t.id!, p.text);
+        if (p.submit) { await sleep(250); await cdp.pressKey(t.id!, 'Enter'); }
+      }
+      // only what was actually sent counts as "posted"; typed-but-not-sent text is handed to the runtime,
+      // which records it when a Post/Reply click succeeds
+      const typed = prep.publicText ? { ts: Date.now(), scene, url: t.url ?? '', text: p.text } : undefined;
+      if (typed && p.submit) await recordOwnPost(typed);
+      const r = await afterAction(t, `已输入 ${p.text.length} 个字符${p.submit ? '并按下回车' : ''}${note}`);
+      return { ...r, details: { ...(r.details as object), typed: typed && !p.submit ? typed : undefined } };
     },
   },
   {
@@ -441,6 +503,87 @@ export const browserTools: AgentTool[] = [
         }
       }
       return text(`已等待 ${Math.round((Date.now() - start) / 1000)} 秒${p.until_text ? `，未出现「${p.until_text}」` : ''}`);
+    },
+  },
+  {
+    name: 'watch_video',
+    label: '看视频',
+    group: 'browser',
+    risk: 'read',
+    description:
+      '像人一样看一个视频：自动找到视口里的视频（或指定 ref），没在播放就点开，看到结束或看够 max_seconds 秒，期间截几帧画面给你看，并告诉你时长和视频旁的文字（作者、文案）。刷 TikTok / 短视频时用它，看完再决定点赞、评论还是划走。',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: { type: 'integer', description: '可选：视频元素编号' },
+        max_seconds: { type: 'number', description: '最多看多少秒，默认 30，最长 180' },
+        frames: { type: 'integer', description: '截几帧，默认 3（1-5）' },
+        tab_id: tabProp,
+      },
+      required: [],
+    },
+    async execute(_id, p: { ref?: number; max_seconds?: number; frames?: number; tab_id?: number }, ctx) {
+      const t = await tab(p.tab_id);
+      await guardCurrentUrl(t);
+      const s = await loadSettings();
+      // background tabs may pause video; only bring the tab forward inside the agent's own window,
+      // never in "tab group" mode where that would switch the user's visible tab
+      if (s.schedule.workspace === 'window' && (await chrome.tabs.get(t.id!)).active === false) await chrome.tabs.update(t.id!, { active: true }).catch(() => {});
+      let v = await dom<any>(t.id!, 'videoInfo', p.ref ?? null);
+      if (!v?.ok) return fail(v?.error ?? '没有找到视频');
+      if (v.paused) {
+        // a real click on the video starts it like a person would
+        await cdp.click(t.id!, v.rect.x + v.rect.w / 2, v.rect.y + v.rect.h / 2);
+        await sleep(800);
+        v = await dom<any>(t.id!, 'videoInfo', v.ref);
+      }
+      const maxS = Math.min(Math.max(p.max_seconds ?? 30, 2), 180);
+      const remaining = v.duration ? Math.max(1, v.duration - (v.currentTime ?? 0)) : maxS;
+      const watchS = Math.min(maxS, remaining + 0.5);
+      const n = Math.min(Math.max(p.frames ?? 3, 1), 5);
+      const shots: string[] = [];
+      const start = Date.now();
+      for (let i = 1; i <= n; i++) {
+        const at = start + (watchS * 1000 * i) / (n + 1);
+        while (Date.now() < at) { if (ctx.signal.aborted) break; await sleep(Math.min(500, at - Date.now())); }
+        if (ctx.signal.aborted) break;
+        const cur = await dom<any>(t.id!, 'videoInfo', v.ref).catch(() => null);
+        const rect = cur?.ok ? cur.rect : v.rect;
+        try {
+          const shot = await cdp.screenshot(t.id!, { quality: Math.min(70, s.tools.screenshotQuality + 10), maxWidth: 720, clip: rect });
+          shots.push(shot.dataUrl);
+        } catch { /* video moved off screen */ }
+      }
+      while (Date.now() - start < watchS * 1000 && !ctx.signal.aborted) await sleep(500);
+      const end = await dom<any>(t.id!, 'videoInfo', v.ref).catch(() => null);
+      const watched = Math.round((Date.now() - start) / 1000);
+      const finished = !!(end?.ok && v.duration && end.currentTime >= v.duration - 1);
+      const stalled = !finished && end?.ok && v.currentTime !== undefined && end.currentTime - v.currentTime < Math.min(2, watched / 4);
+      const info = [
+        `看了约 ${watched} 秒${v.duration ? `（视频共 ${Math.round(v.duration)} 秒${finished ? '，已看完' : ''}）` : ''}${end?.ok && end.paused && !finished ? '，现在是暂停状态' : ''}${v.muted ? '，静音' : ''}`,
+        stalled ? '注意：视频几乎没有播放（可能在后台标签页被暂停，或需要先点击播放），截到的画面可能是同一帧。' : '',
+        v.caption ? `视频旁的文字：${v.caption}` : '',
+        `下面是按时间顺序截取的 ${shots.length} 帧画面。`,
+      ].filter(Boolean).join('\n');
+      return { content: [{ type: 'text', text: info }, ...shots.map((url) => ({ type: 'image_url', image_url: { url, detail: 'low' } }) as ContentPart)], untrusted: true };
+    },
+  },
+  {
+    name: 'handle_dialog',
+    label: '处理弹窗',
+    group: 'browser',
+    risk: 'act',
+    description: '处理浏览器原生弹窗（alert / confirm / prompt / “离开网站？”）。这类弹窗不在网页里，不能用 click。accept=true 表示确定/离开，false 表示取消/留下；prompt 可以填 text。',
+    parameters: { type: 'object', properties: { accept: { type: 'boolean' }, text: { type: 'string' }, tab_id: tabProp }, required: ['accept'] },
+    summarize: (p) => `处理弹窗：${p.accept ? '确定' : '取消'}${p.text ? `（输入「${clip(String(p.text), 40)}」）` : ''}`,
+    async execute(_id, p: { accept: boolean; text?: string; tab_id?: number }) {
+      const t = await tab(p.tab_id);
+      const d = cdp.pendingDialog(t.id!);
+      if (!d) return text('当前没有弹窗。');
+      await cdp.handleDialog(t.id!, !!p.accept, p.text);
+      await sleep(600);
+      const now = await chrome.tabs.get(t.id!).catch(() => undefined);
+      return text(`已${p.accept ? '确定' : '取消'}「${clip(d.message, 80)}」${now ? `\n当前页面: ${now.title} — ${now.url}` : ''}`);
     },
   },
   {

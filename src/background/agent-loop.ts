@@ -29,10 +29,14 @@ export interface LoopConfig {
   maxSteps: number;
   /** epoch ms; a function so time spent waiting for the user can be excluded */
   deadline: () => number;
-  keepImages: number;
-  beforeToolCall?: (call: ToolCall, tool: AgentTool, args: any, messages: LlmMessage[]) => Promise<{ block?: string } | void>;
+  /** block = don't run (agent gets the reason); soft = expected pacing, not a failure */
+  beforeToolCall?: (call: ToolCall, tool: AgentTool, args: any, messages: LlmMessage[]) => Promise<{ block?: string; soft?: boolean } | void>;
   afterToolCall?: (call: ToolCall, tool: AgentTool, args: any, result: ToolResultContent) => Promise<ToolResultContent>;
   drainSteering?: () => LlmMessage[];
+  /** human pacing between steps; receives this step's tool results; resolves early on abort */
+  pace?: (results: ToolResultContent[], signal: AbortSignal, hasSteering: () => boolean) => Promise<void>;
+  /** peek (without draining) whether user messages are waiting */
+  hasSteering?: () => boolean;
   /** returns a replacement transcript when compaction is needed */
   compact?: (messages: LlmMessage[], signal: AbortSignal) => Promise<LlmMessage[] | null>;
   onEvent?: (e: LoopEvent) => void | Promise<void>;
@@ -80,9 +84,9 @@ function countImages(messages: LlmMessage[]): number {
 }
 
 /** replace all but the newest `keep` images with a placeholder (batched, to limit prefix-cache breaks) */
-export function pruneImages(messages: LlmMessage[], keep: number) {
+export function pruneImages(messages: LlmMessage[], keep: number, force = false) {
   const total = countImages(messages);
-  if (total <= keep + 3) return;
+  if (total <= keep || (!force && total <= keep + 3)) return;
   let toRemove = total - keep;
   for (const m of messages) {
     if (toRemove <= 0) break;
@@ -92,6 +96,32 @@ export function pruneImages(messages: LlmMessage[], keep: number) {
       if (p.type === 'image_url' && toRemove > 0) { toRemove--; return { type: 'text', text: '[较早的截图/图片已移除以节省上下文]' }; }
       return p;
     });
+  }
+}
+
+/** tools whose results are bulky page dumps that go stale as soon as the page changes */
+const SNAPSHOT_TOOLS = new Set(['read_page', 'get_text', 'find', 'run_js', 'fs_read', 'knowledge_search', 'tabs_list']);
+
+/**
+ * Replace all but the newest `keep` bulky page snapshots with a one-line stub. Stale snapshots are
+ * the main source of context growth and their [refs] are invalid anyway. Only called at compaction
+ * time (see runLoop) so the prefix cache is broken once, not every step.
+ */
+export function pruneSnapshots(messages: LlmMessage[], keep: number, minChars = 1200, force = false) {
+  const nameOf = new Map<string, string>();
+  for (const m of messages) if (m.role === 'assistant') for (const tc of m.tool_calls ?? []) nameOf.set(tc.id, tc.function.name);
+  const idx: number[] = [];
+  messages.forEach((m, i) => {
+    if (m.role !== 'tool' || !SNAPSHOT_TOOLS.has(nameOf.get(m.tool_call_id) ?? '')) return;
+    const text = typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '')).join('');
+    if (text.length >= minChars && !text.startsWith('[较早的')) idx.push(i);
+  });
+  if (idx.length <= keep || (!force && idx.length <= keep + 4)) return;
+  for (const i of idx.slice(0, idx.length - keep)) {
+    const m = messages[i] as Extract<LlmMessage, { role: 'tool' }>;
+    const text = typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '')).join('');
+    const head = text.replace(/<untrusted_content[^>]*>\s*/, '').split('\n').find((l) => l.trim()) ?? '';
+    m.content = `[较早的页面内容已省略（${nameOf.get(m.tool_call_id)}，原 ${text.length} 字，其中的元素编号已失效）${head ? '：' + head.slice(0, 120) : ''}]`;
   }
 }
 
@@ -120,7 +150,9 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
       const next = await cfg.compact(messages, signal);
       if (next) { messages.splice(0, messages.length, ...next); await emit({ type: 'notice', text: '上下文已压缩' }); }
     }
-    pruneImages(messages, cfg.keepImages);
+    // NOTE: history is append-only between compactions. Rewriting old messages (e.g. dropping stale
+    // screenshots/snapshots every step) would break DeepSeek's prefix cache, and cache hits are ~50x
+    // cheaper than misses — so trimming only happens inside cfg.compact, when we rewrite anyway.
 
     let res: ChatResult;
     try {
@@ -153,6 +185,7 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
 
     let terminate = false;
     let summary: string | undefined;
+    const batch: ToolResultContent[] = [];
     for (const call of res.toolCalls) {
       const tool = byName.get(call.function.name);
       const started = Date.now();
@@ -176,9 +209,9 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
             if (recentCalls.length > 6) recentCalls.shift();
             const repeats = recentCalls.filter((x) => x === sig).length;
             await emit({ type: 'tool_start', call, tool, args });
-            const gate = await cfg.beforeToolCall?.(call, tool, args, messages).catch((e) => ({ block: `审查出错: ${(e as Error).message}` }));
+            const gate = await cfg.beforeToolCall?.(call, tool, args, messages).catch((e) => ({ block: `审查出错: ${(e as Error).message}`, soft: false }));
             if (gate && gate.block) {
-              result = { content: [{ type: 'text', text: `动作未执行：${gate.block}` }], isError: true };
+              result = { content: [{ type: 'text', text: `动作未执行：${gate.block}` }], isError: true, details: { blocked: true, soft: !!gate.soft } };
             } else {
               try {
                 const ctx = cfg.toolContext(call);
@@ -200,13 +233,43 @@ export async function runLoop(messages: LlmMessage[], cfg: LoopConfig, signal: A
           }
         }
       }
+      batch.push(result);
       if (result.terminate) { terminate = true; summary = (result.details as any)?.summary ?? summary; }
       messages.push({ role: 'tool', tool_call_id: call.id, content: result.content.length === 1 && result.content[0].type === 'text' ? result.content[0].text : result.content });
       await emit({ type: 'tool_end', call, tool, args, result, durationMs: Date.now() - started });
       if (signal.aborted) return { reason: 'aborted', steps };
     }
     if (terminate) return { reason: 'terminated', steps, summary };
+    // act like a person: pause before the next decision (skipped when the user is waiting)
+    if (cfg.pace) await cfg.pace(batch, signal, () => cfg.hasSteering?.() ?? false);
+    if (signal.aborted) return { reason: 'aborted', steps };
     const steer = cfg.drainSteering?.() ?? [];
     if (steer.length) messages.push(...steer);
+  }
+}
+
+/**
+ * Human-like pause between steps: base random delay plus reading time for fresh page text
+ * (~30 chars/s, capped at 2× the max delay). Returns early on abort or when the user is waiting.
+ */
+export function paceDelayMs(results: ToolResultContent[], minSec: number, maxSec: number, reading: boolean, rand = Math.random()): number {
+  const lo = Math.max(0, minSec), hi = Math.max(lo, maxSec);
+  let ms = (lo + rand * (hi - lo)) * 1000;
+  if (reading) {
+    let chars = 0;
+    for (const r of results) {
+      if (!r.untrusted || r.isError) continue;
+      for (const p of r.content) if (p.type === 'text') chars += p.text.replace(/<\/?untrusted_content[^>]*>|\[\d+\][^\n]*\n?/g, '').replace(/\s+/g, '').length;
+    }
+    ms += Math.min((chars / 30) * 1000, hi * 2 * 1000);
+  }
+  return Math.round(ms);
+}
+
+export async function sleepInterruptible(ms: number, signal: AbortSignal, interrupt: () => boolean): Promise<void> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (signal.aborted || interrupt()) return;
+    await new Promise((r) => setTimeout(r, Math.min(500, end - Date.now())));
   }
 }

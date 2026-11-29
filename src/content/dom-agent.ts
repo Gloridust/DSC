@@ -29,24 +29,28 @@ declare global {
 
 interface DscApi {
   version: number;
+  /** random id of this document instance: refs are only valid within the same document */
+  docId: string;
   snapshot(opts?: SnapshotOpts): { url: string; title: string; text: string; refCount: number; scroll: { y: number; maxY: number; vh: number } };
   locate(ref: number): { ok: true; rect: Rect; tag: string; editable: boolean } | { ok: false; error: string };
   focus(ref: number): boolean;
   clearValue(ref: number): boolean;
   selectOption(ref: number, value: string): { ok: boolean; error?: string; selected?: string };
-  pageText(maxChars?: number): { url: string; title: string; text: string };
+  pageText(maxChars?: number): { url: string; title: string; text: string; docId: string };
   find(query: string, limit?: number): Array<{ ref: number; line: string }>;
   imageInfo(ref: number): { ok: boolean; src?: string; alt?: string; rect?: Rect; error?: string };
   scrollInfo(): { y: number; maxY: number; vh: number };
   scrollElement(ref: number | null, dy: number): { ok: boolean; y?: number };
   elementAt(x: number, y: number): string;
   describe(ref: number): string;
+  videoInfo(ref: number | null): { ok: boolean; error?: string; ref?: number; rect?: Rect; duration?: number; currentTime?: number; paused?: boolean; muted?: boolean; caption?: string };
 }
 
-const VERSION = 3;
+const VERSION = 5;
 
 if (!globalThis.__dsc || globalThis.__dsc.version !== VERSION) {
   let nextRef = 1;
+  const docId = Math.random().toString(36).slice(2, 10);
   const refToEl = new Map<number, WeakRef<Element>>();
   const elToRef = new WeakMap<Element, number>();
 
@@ -297,7 +301,7 @@ if (!globalThis.__dsc || globalThis.__dsc.version !== VERSION) {
     const scroll = scrollInfo();
     let text = out.join('\n');
     if (truncated) text += '\n…(truncated — scroll, use find(), or snapshot a subtree with root_ref)';
-    return { url: location.href, title: document.title, text, refCount: nextRef - 1, scroll };
+    return { url: location.href, title: document.title, text, refCount: nextRef - 1, scroll, docId } as any;
   };
 
   const scrollInfo = () => {
@@ -376,7 +380,7 @@ if (!globalThis.__dsc || globalThis.__dsc.version !== VERSION) {
     const base = main && norm(main.innerText).length > 200 ? main : document.body;
     let text = (base?.innerText ?? '').replace(/\n{3,}/g, '\n\n').trim();
     if (text.length > maxChars) text = text.slice(0, maxChars) + '\n…(truncated)';
-    return { url: location.href, title: document.title, text };
+    return { url: location.href, title: document.title, text, docId };
   };
 
   const find: DscApi['find'] = (query, limit = 20) => {
@@ -457,7 +461,31 @@ if (!globalThis.__dsc || globalThis.__dsc.version !== VERSION) {
     return describe(el, roleOf(el)) + (ctx ? ` (所在区域: ${ctx})` : '');
   };
 
-  globalThis.__dsc = { version: VERSION, snapshot, locate, focus, clearValue, selectOption, pageText, find, imageInfo, scrollInfo, scrollElement, elementAt, describe: describeRef };
+  /** the video to watch: by ref, else the largest one visible in the viewport */
+  const videoInfo: DscApi['videoInfo'] = (ref) => {
+    let v: HTMLVideoElement | null = null;
+    if (ref != null) {
+      const el = elOf(ref);
+      v = el ? ((el.tagName === 'VIDEO' ? el : el.querySelector('video')) as HTMLVideoElement | null) : null;
+      if (!v) return { ok: false, error: `[${ref}] 不是视频，也不包含视频` };
+    } else {
+      let best = 0;
+      for (const cand of Array.from(document.querySelectorAll('video'))) {
+        const r = cand.getBoundingClientRect();
+        const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
+        const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+        if (w * h > best) { best = w * h; v = cand; }
+      }
+      if (!v) return { ok: false, error: '视口里没有视频' };
+    }
+    const r = v.getBoundingClientRect();
+    // nearby text (author / caption / music) helps the model understand what it watched
+    const box = v.closest('article,[data-e2e*=item],[class*=item],section,li') as HTMLElement | null;
+    const caption = box ? clip(norm(box.innerText), 300) : '';
+    return { ok: true, ref: refOf(v), rect: { x: r.left, y: r.top, w: r.width, h: r.height }, duration: Number.isFinite(v.duration) ? v.duration : undefined, currentTime: v.currentTime, paused: v.paused, muted: v.muted, caption };
+  };
+
+  globalThis.__dsc = { version: VERSION, docId, videoInfo, snapshot, locate, focus, clearValue, selectOption, pageText, find, imageInfo, scrollInfo, scrollElement, elementAt, describe: describeRef };
 }
 
 export {};

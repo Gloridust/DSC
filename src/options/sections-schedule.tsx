@@ -1,8 +1,8 @@
 import type { SectionProps } from './main';
-import { Callout, Chips, Field, InlineField, NumberInput, Segmented, Switch, TextArea, TextInput, Icon, send } from '../ui/common';
-import { newBlock, type Routine, type ScheduleBlock, type SocialAction, type TitleTrigger } from '../shared/settings';
+import { Callout, Chips, Field, InlineField, NumberInput, Segmented, Select, Switch, TextArea, TextInput, Icon, send } from '../ui/common';
+import { INITIATIVE_TIERS, newBlock, type InitiativeTier, type Routine, type ScheduleBlock, type SocialAction, type TitleTrigger } from '../shared/settings';
 
-const SOCIAL_NAMES: Record<SocialAction, string> = { follow: '关注别人', reply: '回复 / 评论', post: '发帖', like: '点赞' };
+const SOCIAL_NAMES: Record<SocialAction, string> = { follow: '关注别人', reply: '公开回复 / 评论', post: '发帖', like: '点赞', chat: '私聊消息（Telegram、私信）' };
 import { hmToMin } from '../shared/text';
 
 const DAY_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
@@ -187,10 +187,20 @@ export function ScheduleSection({ s, up }: SectionProps) {
       <section class="section">
         <div class="section-title">互动节奏</div>
         <div class="card">
+          <InlineField label="主动找我聊天" hint="没人找它时，它自己发起聊天的频率；回复你的消息永远不受限制">
+            <Select value={s.social.initiative} options={(Object.keys(INITIATIVE_TIERS) as InitiativeTier[]).map((k) => [k, INITIATIVE_TIERS[k].label] as [InitiativeTier, string])} onChange={(v) => up((x) => { x.social.initiative = v; })} />
+          </InlineField>
+          <InlineField label="免打扰时间" hint="这段时间不主动发消息；两个时间相同表示关闭">
+            <span class="row" style={{ flexWrap: 'nowrap' }}>
+              <input class="input" type="time" style={{ width: '110px' }} value={s.social.quietStart} onChange={(e) => up((x) => { x.social.quietStart = (e.target as HTMLInputElement).value; })} />
+              <span class="muted">–</span>
+              <input class="input" type="time" style={{ width: '110px' }} value={s.social.quietEnd} onChange={(e) => up((x) => { x.social.quietEnd = (e.target as HTMLInputElement).value; })} />
+            </span>
+          </InlineField>
           <InlineField label="限制关注、回复、发帖、点赞的频率" hint="超出上限的动作会被直接拦下；智能体每次醒来也会看到今天还剩多少">
             <Switch checked={s.social.enabled} onChange={(v) => up((x) => { x.social.enabled = v; })} />
           </InlineField>
-          {s.social.enabled && (['follow', 'reply', 'post', 'like'] as SocialAction[]).map((a) => (
+          {s.social.enabled && (['follow', 'reply', 'post', 'like', 'chat'] as SocialAction[]).map((a) => (
             <InlineField label={SOCIAL_NAMES[a]} hint="每小时 / 每天最多几次，以及两次之间至少隔多久；0 = 不限">
               <span class="row" style={{ flexWrap: 'nowrap' }}>
                 <NumberInput value={s.social.limits[a].perHour} min={0} max={200} width={60} suffix="/时" onChange={(v) => up((x) => { x.social.limits[a].perHour = v; })} />
@@ -203,6 +213,23 @@ export function ScheduleSection({ s, up }: SectionProps) {
       </section>
 
       <section class="section">
+        <div class="section-title">操作节奏</div>
+        <div class="card">
+          <InlineField label="每步之间停顿" hint="每次思考/操作之后随机等一会儿再做下一步，像真人的操作速度；你发消息时不等待">
+            <span class="row" style={{ flexWrap: 'nowrap' }}>
+              <NumberInput value={sc.stepDelayMinSec} min={0} max={600} width={64} onChange={(v) => up((x) => { x.schedule.stepDelayMinSec = v; })} />
+              <span class="muted">–</span>
+              <NumberInput value={sc.stepDelayMaxSec} min={0} max={1800} width={64} suffix="秒" onChange={(v) => up((x) => { x.schedule.stepDelayMaxSec = v; })} />
+            </span>
+          </InlineField>
+          <InlineField label="模拟阅读时间" hint="刚读完一大段网页时，按每秒约 30 字多停一会儿（上限为最长停顿的 2 倍）">
+            <Switch checked={sc.readingTime} onChange={(v) => up((x) => { x.schedule.readingTime = v; })} />
+          </InlineField>
+          <PaceEstimate min={sc.stepDelayMinSec} max={sc.stepDelayMaxSec} reading={sc.readingTime} />
+        </div>
+      </section>
+
+      <section class="section">
         <div class="section-title">单次活动</div>
         <div class="card">
           <InlineField label="最多步数" hint="一步 = 一次模型调用；0 = 不限">
@@ -211,7 +238,7 @@ export function ScheduleSection({ s, up }: SectionProps) {
           <InlineField label="最长时长" hint="0 = 不限：例行活动最晚到时段的硬截止，其他情况最长 2 小时">
             <NumberInput value={sc.maxMinutesPerActivation} min={0} max={600} suffix="分钟" onChange={(v) => up((x) => { x.schedule.maxMinutesPerActivation = v; })} />
           </InlineField>
-          <InlineField label="工作区" hint="智能体在哪里打开网页">
+          <InlineField label="工作区" hint="智能体在哪里打开网页。推荐“独立窗口”：标签组模式下智能体的标签页是你窗口里的后台标签，浏览器几乎不渲染，截图和看视频会变慢甚至失败">
             <Segmented value={sc.workspace} options={[['window', '独立窗口'], ['group', '当前窗口的标签组']]} onChange={(v) => up((x) => { x.schedule.workspace = v; })} />
           </InlineField>
           {sc.workspace === 'window' && (
@@ -280,5 +307,19 @@ export function ScheduleSection({ s, up }: SectionProps) {
       </section>
       <div class="row"><button class="btn" onClick={() => send({ type: 'reschedule' })}>立即重新计算下次醒来时间</button></div>
     </>
+  );
+}
+
+/** rough steps/hour and cost/hour, from observed ~6 s model latency and ~$0.001 per step (mostly cache hits) */
+function PaceEstimate({ min, max, reading }: { min: number; max: number; reading: boolean }) {
+  const avgDelay = Math.max(0, (min + Math.max(min, max)) / 2) + (reading ? Math.min(4, Math.max(min, max)) : 0);
+  const perStep = 6 + avgDelay;
+  const steps = Math.round(3600 / perStep);
+  const cost = steps * 0.001;
+  return (
+    <div class="callout info small" style={{ marginTop: '10px' }}>
+      约每 {Math.round(perStep)} 秒一步，在线时每小时约 {steps} 步、约 ${cost.toFixed(2)}（按每步约 $0.001 估算，实际取决于缓存命中率）。
+      节奏放慢后，可以把下面的步数和时长都设为 0（不限），让它在作息时段里一直在线。
+    </div>
   );
 }

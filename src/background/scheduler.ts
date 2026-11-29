@@ -234,14 +234,29 @@ export async function planNextWake(s: Settings, now = Date.now()): Promise<WakeP
   return plan;
 }
 
-export async function reschedule(): Promise<WakePlan | null> {
+/**
+ * Plan the next wake-up and set the alarm.
+ *
+ * `force: false` (service-worker restarts, maintenance, routines) keeps an already-planned future
+ * wake-up. MV3 workers are torn down after ~30 s idle and restarted by any event (e.g. any tab's title
+ * changing); re-randomising "now + 10–30 min" on every restart kept pushing the wake-up into the
+ * future so routine wake-ups never fired. Only a new, *earlier* self-reminder may move it.
+ * `force: true` (activation finished, settings changed, user asked) plans from scratch.
+ */
+export async function reschedule(opts: { force?: boolean } = {}): Promise<WakePlan | null> {
   const s = await loadSettings();
   const plan = await planNextWake(s);
-  await chrome.alarms.clear('wake');
-  if (plan) {
+  const existing = await chrome.alarms.get('wake');
+  const keep = !opts.force && plan && existing && existing.scheduledTime > Date.now() + 2000 &&
+    !(plan.kind === 'self' && plan.at < existing.scheduledTime - 30_000);
+  if (keep) {
+    // nothing to do; the planned wake-up stands
+  } else if (plan) {
+    await chrome.alarms.clear('wake');
     await chrome.alarms.create('wake', { when: Math.max(Date.now() + 5000, plan.at) });
     await setState({ nextWakeAt: plan.at, nextWakeReason: plan.reason });
   } else {
+    await chrome.alarms.clear('wake');
     await setState({ nextWakeAt: undefined, nextWakeReason: s.paused ? '已暂停' : !s.model.apiKey ? '未配置 API Key' : '无作息安排' });
   }
   const st = await getState();

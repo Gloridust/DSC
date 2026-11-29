@@ -47,11 +47,24 @@ export interface PersonaSettings {
   postingStyle: string;
   /** clean typed text before sending: trailing 。, AI-tone phrases, markdown */
   humanizeTyped: boolean;
+  /** rewrite public text / chat messages with a separate short-context "replyer" call (MaiBot-style) */
+  replyer: boolean;
+  /** let the replyer veto public replies that aren't worth sending (Eliza "if in doubt, IGNORE") */
+  replyerCanSkip: boolean;
   /** max weighted length of a single typed message (CJK=1, latin=0.5); 0 = unlimited. Over → agent rewrites */
   maxTypedChars: number;
+  /** how to pick what to engage with on social platforms. User-editable; injected as its own section. */
+  engagementStyle: string;
+  /** topics the persona usually talks about; one or two are suggested per activation, least-recently first */
+  topics: string[];
+  /** learn platform phrasing habits from comments the agent reads (feeds the replyer only) */
+  learnExpressions: boolean;
+  /** in private chats, send a multi-line message as several short messages with typing pauses */
+  splitChatMessages: boolean;
 }
 
-export type SocialAction = 'follow' | 'reply' | 'post' | 'like';
+/** chat = private messages (Telegram / DMs), counted apart from public replies */
+export type SocialAction = 'follow' | 'reply' | 'post' | 'like' | 'chat';
 
 export interface RateLimit { perHour: number; perDay: number }
 
@@ -61,7 +74,22 @@ export interface SocialSettings {
   limits: Record<SocialAction, RateLimit>;
   /** minimum minutes between two actions of the same kind (0 = none) */
   minGapMin: Record<SocialAction, number>;
+  /** 主动找用户: how often the agent may start a conversation on its own (dsh-Go style pace tiers) */
+  initiative: InitiativeTier;
+  /** no proactive messages in this local time window ("" = off), e.g. 00:30–08:00 */
+  quietStart: string;
+  quietEnd: string;
 }
+
+export type InitiativeTier = 'quiet' | 'occasional' | 'often' | 'chatty';
+
+/** per rolling 24 h: max proactive conversations and min gap between them */
+export const INITIATIVE_TIERS: Record<InitiativeTier, { label: string; perDay: number; gapMin: number }> = {
+  quiet: { label: '安静（从不主动）', perDay: 0, gapMin: 0 },
+  occasional: { label: '偶尔（每天最多 3 次，间隔 4 小时）', perDay: 3, gapMin: 240 },
+  often: { label: '经常（每天最多 6 次，间隔 2 小时）', perDay: 6, gapMin: 120 },
+  chatty: { label: '话多（每天最多 12 次，间隔 30 分钟）', perDay: 12, gapMin: 30 },
+};
 
 export interface TimeRange { start: string; end: string } // "HH:MM"
 
@@ -134,6 +162,11 @@ export interface ScheduleSettings {
   routinesIgnoreSleep: boolean;
   routines: Routine[];
   triggers: TitleTrigger[];
+  /** human pacing: random pause (seconds) between two LLM calls within an activation */
+  stepDelayMinSec: number;
+  stepDelayMaxSec: number;
+  /** add reading time proportional to the page text just read (~30 chars/s), capped */
+  readingTime: boolean;
   /** max agent steps (LLM calls) per activation; 0 = unlimited */
   maxStepsPerActivation: number;
   /** wall-clock limit per activation in minutes; 0 = unlimited (bounded by the block's hard end) */
@@ -174,8 +207,14 @@ export interface ToolSettings {
   autoScreenshot: boolean;
   /** keep only the last N screenshots in context (older ones replaced with placeholder) */
   keepImages: number;
+  /** keep only the last N page snapshots (read_page / get_text …) verbatim in context */
+  keepSnapshots: number;
   /** allow notify_user (desktop notifications) */
   allowNotifications: boolean;
+  /** auto-accept the browser's "Leave site?" dialog when the agent navigates away */
+  autoLeaveDialogs: boolean;
+  /** auto-dismiss plain alert() boxes (their text is reported to the agent) */
+  autoAlertDialogs: boolean;
 }
 
 export interface SafetySettings {
@@ -286,6 +325,20 @@ export const DEFAULT_POSTING_STYLE = `在网上发东西（发帖、回复、评
 - 跟熟人聊天宁可连发两三条短消息，也不要一大段
 - 不编造经历和数据`;
 
+export const DEFAULT_ENGAGEMENT_STYLE = `在社交平台上活动时，你是一个真实网友，不是营销号：
+- 拿不准就不互动，宁可少也别烦人。大多数内容只是看看、停一会儿，然后划走
+- 选择顺序：只看不动 → 偶尔点赞 → 有具体想法才回复 → 只有能补充新角度时才引用转发
+- 只和你真正感兴趣、有话可说的内容互动；广告、引战、堆标签和链接的、搬运的，一律跳过
+- 别人 @你 或回复你的，优先看、优先回；对方明显结束话题或很冷淡，就停
+- 回复要接住对方说的具体那一点：同意、反驳、补充自己的经历都行，别空泛地说“说得好”
+- 同一个人、同一条帖子别反复出手；已经回过的不再回
+- 发自己的帖子前先看看【我最近发过的内容】，换个角度、换个话题、换种说法，别重复同一个观点
+- 不放链接、不带货、不引流
+- 遇到“操作太频繁”、验证码、异常弹窗，立刻停手，结束这次活动`;
+
+const V3_SAFETY_RULES = '- 不允许任何付款、转账、购买、充值、打赏。\n- 不允许输入或泄露密码、验证码、API Key、身份证号、银行卡号。\n- 不允许修改账号设置、隐私设置、登录状态（如退出登录、改密码）。\n- 不允许删除账号、删除聊天记录或已发布的内容。\n- 不允许向陌生人发送用户的私人信息。';
+export const DEFAULT_SAFETY_RULES = '- 不允许任何付款、转账、购买、充值、打赏。\n- 不允许输入或泄露密码、验证码、API Key、身份证号、银行卡号。\n- 不允许修改账号的安全与隐私设置（密码、邮箱、手机号、两步验证、隐私权限）或登录状态（如退出登录）。\n- 编辑公开资料（头像、昵称、简介、置顶帖）只在用户明确要求时进行。\n- 不允许删除账号、删除聊天记录或已发布的内容。\n- 不允许向陌生人发送用户的私人信息。';
+
 export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 
 export function newBlock(partial: Partial<ScheduleBlock> = {}): ScheduleBlock {
@@ -307,7 +360,7 @@ export function newBlock(partial: Partial<ScheduleBlock> = {}): ScheduleBlock {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  version: 2,
+  version: 4,
   onboarded: false,
   paused: true,
   model: {
@@ -336,7 +389,13 @@ export const DEFAULT_SETTINGS: Settings = {
     goals: '',
     postingStyle: DEFAULT_POSTING_STYLE,
     humanizeTyped: true,
+    replyer: true,
+    replyerCanSkip: true,
     maxTypedChars: 140,
+    engagementStyle: DEFAULT_ENGAGEMENT_STYLE,
+    topics: [],
+    learnExpressions: true,
+    splitChatMessages: true,
   },
   social: {
     enabled: true,
@@ -344,9 +403,13 @@ export const DEFAULT_SETTINGS: Settings = {
       follow: { perHour: 1, perDay: 3 },
       reply: { perHour: 3, perDay: 15 },
       post: { perHour: 2, perDay: 6 },
-      like: { perHour: 0, perDay: 0 },
+      like: { perHour: 15, perDay: 80 },
+      chat: { perHour: 0, perDay: 0 },
     },
-    minGapMin: { follow: 30, reply: 8, post: 30, like: 0 },
+    minGapMin: { follow: 30, reply: 8, post: 30, like: 0, chat: 0 },
+    initiative: 'occasional',
+    quietStart: '00:30',
+    quietEnd: '08:00',
   },
   schedule: {
     enabled: true,
@@ -363,6 +426,9 @@ export const DEFAULT_SETTINGS: Settings = {
     routinesIgnoreSleep: true,
     routines: [],
     triggers: [],
+    stepDelayMinSec: 3,
+    stepDelayMaxSec: 10,
+    readingTime: true,
     maxStepsPerActivation: 0,
     maxMinutesPerActivation: 0,
     tabPolicy: 'keep',
@@ -380,7 +446,10 @@ export const DEFAULT_SETTINGS: Settings = {
     screenshotMaxWidth: 1280,
     autoScreenshot: false,
     keepImages: 6,
+    keepSnapshots: 4,
     allowNotifications: true,
+    autoLeaveDialogs: true,
+    autoAlertDialogs: true,
   },
   safety: {
     contentGuard: true,
@@ -391,7 +460,7 @@ export const DEFAULT_SETTINGS: Settings = {
     actionReview: true,
     fastPathClicks: true,
     rules:
-      '- 不允许任何付款、转账、购买、充值、打赏。\n- 不允许输入或泄露密码、验证码、API Key、身份证号、银行卡号。\n- 不允许修改账号设置、隐私设置、登录状态（如退出登录、改密码）。\n- 不允许删除账号、删除聊天记录或已发布的内容。\n- 不允许向陌生人发送用户的私人信息。',
+      DEFAULT_SAFETY_RULES,
     approvalTimeoutMin: 60,
     onApprovalTimeout: 'deny',
     guardMinChars: 200,
@@ -450,6 +519,15 @@ function migrate(s: Settings, fromVersion: number): Settings {
       const sec = (s as any)[a];
       if (sec && sec[b] === oldV) sec[b] = newV;
     }
+  }
+  if (fromVersion < 3) {
+    // likes on X are a classic bot signal: unlimited → modest default (only if the user never set it)
+    const like = s.social?.limits?.like;
+    if (like && like.perHour === 0 && like.perDay === 0) s.social.limits.like = { perHour: 15, perDay: 80 };
+  }
+  if (fromVersion < 4) {
+    // the old rule also blocked editing one's public profile even when the user asked for it
+    if (s.safety?.rules === V3_SAFETY_RULES) s.safety.rules = DEFAULT_SAFETY_RULES;
   }
   s.version = DEFAULT_SETTINGS.version;
   return s;
