@@ -12,8 +12,14 @@ export async function getState(): Promise<RuntimeState> {
   return cache;
 }
 
+/**
+ * The service worker is restarted by every browser event (any tab's title change…), and each restart
+ * re-asserts the status. Skip the IndexedDB write when nothing actually changes.
+ */
 export async function setState(patch: Partial<RuntimeState>): Promise<RuntimeState> {
   const s = await getState();
+  const changed = Object.entries(patch).some(([k, v]) => JSON.stringify((s as any)[k]) !== JSON.stringify(v));
+  if (!changed) return s;
   Object.assign(s, patch);
   await kvSet('runtime', s);
   return s;
