@@ -238,7 +238,7 @@ export function ScheduleSection({ s, up }: SectionProps) {
           <InlineField label="最长时长" hint="0 = 不限：例行活动最晚到时段的硬截止，其他情况最长 2 小时">
             <NumberInput value={sc.maxMinutesPerActivation} min={0} max={600} suffix="分钟" onChange={(v) => up((x) => { x.schedule.maxMinutesPerActivation = v; })} />
           </InlineField>
-          <InlineField label="工作区" hint="智能体在哪里打开网页">
+          <InlineField label="工作区" hint="智能体在哪里打开网页。推荐“独立窗口”：标签组模式下智能体的标签页是你窗口里的后台标签，浏览器几乎不渲染，截图和看视频会变慢甚至失败">
             <Segmented value={sc.workspace} options={[['window', '独立窗口'], ['group', '当前窗口的标签组']]} onChange={(v) => up((x) => { x.schedule.workspace = v; })} />
           </InlineField>
           {sc.workspace === 'window' && (

@@ -44,6 +44,7 @@ interface Running {
   initiativeUsed: boolean;
   /** public text typed but not yet sent (recorded as an own post when a Post/Reply click succeeds) */
   lastTyped?: OwnPost;
+  groupHintShown?: boolean;
   pendingInitiative?: string;
 }
 
@@ -196,6 +197,13 @@ export async function wake(reason: ActivationReason): Promise<void> {
       beforeToolCall: (call, tool, args, msgs) => gate(s, run, call, tool, args, msgs),
       afterToolCall: async (call, tool, args, result) => {
         await bumpToday({ toolCalls: 1 });
+        // tab-group mode: agent tabs are background tabs in the user's window, which Chrome barely
+        // renders → slow or timed-out screenshots. Tell the user once per activation.
+        if (s.schedule.workspace === 'group' && result.isError && !run.groupHintShown &&
+          /截图超时/.test(result.content.map((c: any) => c.text ?? '').join(''))) {
+          run.groupHintShown = true;
+          await feed({ activationId: run.id, kind: 'system', level: 'warn', title: '截图超时：在“标签组”模式下，智能体的标签页是后台标签，浏览器几乎不渲染，截图和看视频会很慢或失败。建议在 设置 → 作息安排 → 单次活动 里把工作区改成“独立窗口”。' });
+        }
         if (tool.name === 'type' && !result.isError) {
           const typed = (result.details as any)?.typed as OwnPost | undefined;
           if (typed) run.lastTyped = typed;
